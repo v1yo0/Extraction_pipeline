@@ -1,0 +1,52 @@
+{
+  "profile_version": "vnhsge_v3",
+  "reference": "VNHSGE §5.1-5.1.2 (arXiv:2305.12199)",
+  "rules": {
+    "delimiters": {
+      "inline": "$",
+      "display": "$$",
+      "display_environments": ["aligned", "cases", "array", "matrix", "pmatrix"]
+    },
+    "fractions": {
+      "command": "\\frac",
+      "canonical_form": "\\frac{{numerator}}{{denominator}}"
+    },
+    "roots": {
+      "square_root": "\\sqrt",
+      "nth_root": "\\sqrt[{n}]"
+    },
+    "scripts": {
+      "superscript_bracing": true,
+      "subscript_bracing": true,
+      "primes": {
+        "preservation": "exact_count",
+        "allowed_formats": ["'", "^{\\prime}", "^{\\prime\\prime}"]
+      }
+    },
+    "operators": {
+      "standard": ["lim", "log", "ln", "sin", "cos", "tan", "cot"],
+      "require_backslash": true,
+      "forbid_spaced_letters": true
+    },
+    "integrals": {
+      "canonical_differential": "\\mathrm{d}x",
+      "require_bounds_attachment": true,
+      "allow_indefinite": true
+    },
+    "vectors": {
+      "two_points": "\\overrightarrow",
+      "single_letter": "\\vec"
+    },
+    "angles": {
+      "three_points": "\\widehat"
+    },
+    "systems": {
+      "simultaneous": "\\left\\{\\begin{array}{l}{content}\\end{array}\\right.",
+      "disjunctive": "\\left[\\begin{array}{l}{content}\\end{array}\\right."
+    },
+    "vietnamese_in_math": {
+      "policy": "extract_to_prose",
+      "fallback": "\\text"
+    }
+  }
+}
