@@ -1,4 +1,5 @@
 pdfplumber>=0.11,<0.12
 pypdfium2>=4.30,<6
+pymupdf>=1.24.0
 # Install MinerU separately in its supported environment, and set MINERU_EXE.
-# Ollama and Node.js are external applications; no API key is required.
+# Ollama is an external application; no API key is required.

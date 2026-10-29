@@ -29,7 +29,7 @@
       "forbid_spaced_letters": true
     },
     "integrals": {
-      "canonical_differential": "\\mathrm{d}x",
+      "canonical_differential": "\\,dx",
       "require_bounds_attachment": true,
       "allow_indefinite": true
     },
@@ -41,7 +41,7 @@
       "three_points": "\\widehat"
     },
     "systems": {
-      "simultaneous": "\\left\\{\\begin{array}{l}{content}\\end{array}\\right.",
+      "simultaneous": "\\begin{cases}{content}\\end{cases}",
       "disjunctive": "\\left[\\begin{array}{l}{content}\\end{array}\\right."
     },
     "vietnamese_in_math": {

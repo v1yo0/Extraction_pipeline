@@ -20,6 +20,13 @@ OFFICIAL_10_TOPICS = [
     'Vecto trong không gian', 'Phương pháp tọa độ trong không gian',
     'Xác suất có điều kiện',
 ]
+
+# Danh mục nhãn chuyên đề mở rộng phục vụ metadata dự án theo quyết định điều phối (work/round10_part3_step32_plan.md)
+PROJECT_METADATA_TOPICS = OFFICIAL_10_TOPICS + [
+    'Hệ phương trình bậc nhất nhiều ẩn',
+    'Lượng giác',
+    'Xác suất',
+]
 BLOOM_MAP = {'NB': 'Nhận biết', 'TH': 'Thông hiểu', 'VD': 'Vận dụng', 'VDC': 'Vận dụng cao'}
 MATH = re.compile(r'(?<!\\)\$\$(.*?)\$\$|\\\[(.*?)\\\]|\\\((.*?)\\\)|(?<![\\$])\$(?!\$)((?:\\.|[^$])*?)(?<!\\)\$(?!\$)', re.S)
 
@@ -39,7 +46,33 @@ SYMBOL_MAP = {
     '': '[', '': '[', '': '[',
     '': ']', '': ']', '': ']',
     '': r'\to ', '': r'\Rightarrow ', '': r'\infty ',
-    '': "'", '’': "'", '′': "'"
+    '': "'", '’': "'", '′': "'",
+    # MathType / Symbol PUA and unicode math symbols
+    '\uf057': r'\Omega ',
+    '\uf070': r'\pi ',
+    '\uf07b': '{',
+    '\uf07d': '}',
+    '\uf0b4': r'\times ',
+    '\uf0bb': r'\approx ',
+    '\uf0cf': r'\notin ',
+    '\uf0db': r'\Leftrightarrow ',
+    '\uf0f2': r'\int ',
+    '\uf0ec': r'\left\{',
+    '\uf0ed': r'\left\{',
+    '\uf0ee': r'\right.',
+    '\uf0ef': '|',
+    '\uf0e6': r'\left(',
+    '\uf0f6': r'\right)',
+    '\uf0e7': '|',
+    '\uf0f7': '|',
+    '\uf0e8': '[',
+    '\uf0f8': ']',
+    '': '',
+    '': '',
+    '': '',
+    '': '',
+    '\uf075': '',
+    '\uf072': '',
 }
 
 
@@ -79,7 +112,35 @@ def clean_vietnamese_false_math(text):
 
 def wrap_math_outside(text):
     """Wrap bare LaTeX math commands and symbols found in prose outside $...$."""
+    # Recover complete OCR formula lines only; never infer missing operands or
+    # join spaced digits. Reject prose, assets and structurally broken lines.
+    def formula_line(match):
+        line = match[0]
+        if not line.lstrip().startswith('\\'):
+            return line
+        if '$' in line or not re.search(r'\\(?:frac|sqrt|log|int|lim|sum)\b', line):
+            return line
+        residue = re.sub(r'\\[A-Za-z]+', '', line)
+        if re.search(r'[^A-Za-z0-9\s{}()[\]+*/=.,;:<>!|^_\-]', residue):
+            return line
+        if re.search(r'[A-Za-z]{3,}', residue):
+            return line
+        stack = []
+        for token in re.findall(r'\\.|[{}()[\]]', line):
+            if token in ('{', '(', '['):
+                stack.append(token)
+            elif token in ('}', ')', ']'):
+                if not stack or stack.pop() != {'}': '{', ')': '(', ']': '['}[token]:
+                    return line
+        if stack:
+            return line
+        return '$' + line.strip() + '$'
+
     def plain(segment):
+        recovered = re.sub(r'(?m)^[^\n]+$', formula_line, segment)
+        if recovered != segment:
+            # Re-enter with the recovered spans protected by MATH.
+            return wrap_math_outside(recovered)
         # Substitute Symbol characters first
         for k, v in SYMBOL_MAP.items():
             if k in segment:
@@ -93,6 +154,61 @@ def wrap_math_outside(text):
         segment = re.sub(r'(?<![\w\\$])[→](?![\w$])', r' $\\to$ ', segment)
         # Wrap bare Delta unicode
         segment = re.sub(r'(?<![\w\\$])Δ(?![\w$])', r' $\\Delta$ ', segment)
+
+        # Remove stray pipe artifact from OCR system braces while strictly preserving absolute value bars (|x|, |x - 1|, |2x - 3| >= 5)
+        def _strip_if_unpaired(prefix, expr, full):
+            rel_ops = ['<', '>', '≤', '≥', '=', '≠', r'\le', r'\ge', r'\ne']
+            positions = [expr.find(op) for op in rel_ops if expr.find(op) != -1]
+            if positions:
+                rel_pos = min(positions)
+                pipe_pos = expr.find('|')
+                if pipe_pos != -1 and pipe_pos < rel_pos:
+                    return full  # Paired: absolute value like |x - 1| > 0
+                return prefix + expr  # Unpaired: OCR artifact of system brace
+            if '|' in expr:
+                return full  # Paired like |x|
+            if prefix:
+                return prefix + expr
+            return full
+
+        # 1. System prefix context: "hệ (bất) phương trình |" or "hệ: |"
+        def _replace_sys_prefix(m):
+            return _strip_if_unpaired(m.group(1), m.group(2), m.group(0))
+
+        sys_pattern = r'((?i:\bh[ệe]?\s*(?:[:.]|bt|b[ấa]t)?\s*ph[ưu][ơo]ng\s*tr[ìi]nh\s*[:.]?\s*|\bh[ệe]\s*[:.]\s*))\|\s*([a-zA-Z0-9\s+\-*–—−].*?)(?=$|[,\n.;])'
+        segment = re.sub(sys_pattern, _replace_sys_prefix, segment)
+
+        # 2. Standalone pipe before variable expression with relation: e.g. "|x - y + 1 > 0"
+        def _replace_standalone(m):
+            return _strip_if_unpaired('', m.group(2), m.group(0))
+
+        standalone_pattern = r'(\|\s*)([a-zA-Z]\s*[-+–—−].*?[<≤>≥=≠].*?)(?=$|[,\n.;])'
+        segment = re.sub(standalone_pattern, _replace_standalone, segment)
+
+        # Wrap bare linear inequality with variables: e.g. x + y - 3 < 0, x - y + 1 > 0
+        segment = re.sub(
+            r'(?<![$\w])([a-zA-Z]\s*[-+–—−]\s*[a-zA-Z0-9\s+\-*–—−]+?\s*[<≤>≥=]\s*-?\d+)',
+            lambda m: f'${m.group(0).strip()}$',
+            segment
+        )
+
+        # Wrap bare numerical / variable relations: e.g. 0 ≤ t ≤ 12, 0 ≤ a < b ≤ 12, c ≠ 0, ad − bc ≠ 0
+        def wrap_relation(m):
+            raw = m.group(0).strip()
+            f = raw.replace('≤', r'\le ').replace('≥', r'\ge ').replace('≠', r'\ne ')
+            return f'${f}$'
+
+        segment = re.sub(
+            r'(?<![$\w])\d+\s*≤\s*[a-zA-Z]\s*(?:<\s*[a-zA-Z]\s*≤|≤|<)\s*\d+',
+            wrap_relation,
+            segment
+        )
+        segment = re.sub(
+            r'(?<![$\w])[a-zA-Z0-9\s+\-*–—]+?\s*≠\s*\d+',
+            wrap_relation,
+            segment
+        )
+
         return segment
 
     chunks = []
@@ -144,18 +260,35 @@ def sanitize_latex(text):
     if not text:
         return ''
     text = unicodedata.normalize('NFC', text.replace('\r\n', '\n').replace('\r', '\n'))
+    # Clean PUA symbols at document level
+    for k, v in SYMBOL_MAP.items():
+        if k in text:
+            text = text.replace(k, v)
     text = normalize_vectors(text)
     text = clean_vietnamese_false_math(text)
     text = normalize_vectors(text)  # Guarantee vector normalization after false math split
-    text = wrap_math_outside(text)
     text = normalize_explicit_unicode(text)
+    text = wrap_math_outside(text)
     text = pull_negative_sign_into_math(text)
+    # Strip stray unmatched leading curly brace before math
+    text = re.sub(r'(?m)^\s*\{\s*(?=\$)', '', text)
+    # Pull drifted relational operator immediately following math into math mode: e.g. $1+0-3=-2$<0 -> $1+0-3=-2 <0$
+    text = re.sub(r'\$([^\$]+?)\$\s*([<≤>≥=]\s*-?\d+)', r'$\1 \2$', text)
     
     def clean(match):
         raw_full = match.group(0)
         formula = next(g for g in match.groups() if g is not None).strip()
+        # Clean PUA symbols within formula
+        for k, v in SYMBOL_MAP.items():
+            if k in formula:
+                formula = formula.replace(k, v)
         formula = unicode_scripts(formula)
         formula = normalize_math_spacing(formula)
+        formula = formula.replace('–', '-').replace('—', '-')
+        # Canonical differential according to QUY_UOC_LATEX_DATASET_TOAN.md §8: \,dx instead of \mathrm{d}x
+        formula = re.sub(r'\\(?:mathrm|text)\s*\{\s*d\s*\}\s*([a-z])', r'\\,d\1', formula)
+        # Canonicalize vector spacing
+        formula = re.sub(r'\\overrightarrow\s*\{\s*([A-Za-z])\s+([A-Za-z])\s*\}', r'\\overrightarrow{\1\2}', formula)
         
         # Clean primes while preserving their exact count: A ' -> A', A'' -> A''
         def fix_primes(m):
@@ -177,7 +310,14 @@ def sanitize_latex(text):
 
 def latex_issues(text):
     issues = []
+    # 1. Document level forbidden commands according to QUY_UOC_LATEX_DATASET_TOAN.md §2.7
+    if re.search(r'\\(?:documentclass|usepackage|section|subsection|chapter|author|title)\b|\\(?:begin|end)\s*\{\s*document\s*\}', text):
+        issues.append('forbidden_latex_document_command')
+
     rest = MATH.sub('', text)
+    # Strip markdown image syntax so underscores in asset paths do not trigger math_outside_delimiters
+    rest = re.sub(r'!\[[^\]]*\]\([^)]+\)', '', rest)
+
     if re.search(r'(?<!\\)\$|\\[\[\]()]', rest):
         issues.append('unclosed_math_delimiter')
     if re.search(r'\\(?:frac|sqrt|int|vec|overline|lim|log|begin|infty|Delta|in|to|perp|parallel)\b|[\^_∫√≤≥≠∞Δ]|[₀-₉ₐ-ₜ⁰¹²³⁴⁵⁶⁷⁸⁹]', rest):
@@ -188,6 +328,11 @@ def latex_issues(text):
         issues.append('unconverted_html')
     if re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', text):
         issues.append('invalid_control_character')
+
+    # Flag suspicious unrecognized math candidates in prose for reviewer audit (not syntax errors)
+    if re.search(r'\b(?:u\d+\.q\d+|log\d+|[fgy]\'\([a-z]\))\b', rest):
+        issues.append('unrecognized_math_candidate')
+
     for m in MATH.finditer(text):
         formula = next(g for g in m.groups() if g is not None)
         level = 0

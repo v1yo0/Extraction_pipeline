@@ -58,27 +58,11 @@ def load_style_profile():
         return _STYLE_PROFILE
     
     profile_path = Path(__file__).resolve().parent / 'style' / 'style_profile.json'
-    if profile_path.is_file():
-        try:
-            _STYLE_PROFILE = json.loads(profile_path.read_text(encoding='utf-8'))
-            return _STYLE_PROFILE
-        except Exception:
-            pass
-            
-    # Default fallback profile conforming to VNHSGE
-    _STYLE_PROFILE = {
-        "profile_version": "vnhsge_v3",
-        "rules": {
-            "delimiters": {
-                "inline": "$",
-                "display": "$$",
-                "display_environments": ["aligned", "cases", "array", "matrix", "pmatrix", "split"]
-            },
-            "operators": {
-                "standard": ["lim", "log", "ln", "sin", "cos", "tan", "cot"]
-            }
-        }
-    }
+    if not profile_path.is_file():
+        raise FileNotFoundError(f'Required math style profile missing: {profile_path}')
+    _STYLE_PROFILE = json.loads(profile_path.read_text(encoding='utf-8'))
+    if not isinstance(_STYLE_PROFILE, dict) or not isinstance(_STYLE_PROFILE.get('rules'), dict):
+        raise ValueError('Math style profile has invalid schema')
     return _STYLE_PROFILE
 
 
