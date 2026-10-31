@@ -33,7 +33,7 @@ def response(q, **overrides):
         'corrected_question': q['question'], 'corrected_choices': copy.deepcopy(q['choices']),
         'corrected_solution': q['solution'], 'needs_review': False,
         'correction_notes': '', 'topic': 'Hàm số mũ, logarit',
-        'cognitive_level': 'Vận dụng', 'reason': 'Cần áp dụng quy tắc.',
+        'cognitive_level': 'Vận dụng',
     }
     result.update(overrides)
     return result
@@ -300,7 +300,7 @@ def test_separate_math_classification_replaces_proofreading_label(monkeypatch):
             return {'topic': 'Phương pháp tọa độ trong không gian',
                     'cognitive_level': 'Vận dụng'}, '{}'
         correction = response(q)
-        for field in ('topic', 'cognitive_level', 'reason'):
+        for field in ('topic', 'cognitive_level'):
             correction.pop(field)
         return correction, '{}'
 
@@ -465,7 +465,7 @@ def test_ollama_500_retries_monolithic_with_smaller_context(monkeypatch):
     corrected, _ = correct_question(q, token_counter=counter,
                                     limits={'output_reserve': 3500})
     assert corrected['question'] == q['question']
-    assert seen == [(8192, 3500), (4096, 2840), (4096, 128)]
+    assert seen == [(8192, 3500), (4096, 2840)]
 
 
 def test_short_qwen_output_uses_compact_context(monkeypatch):
@@ -483,7 +483,7 @@ def test_short_qwen_output_uses_compact_context(monkeypatch):
     monkeypatch.setattr(module, 'call_ollama', fake_call)
     correct_question(q, token_counter=lambda text: 1000,
                      limits={'output_reserve': 3500})
-    assert seen == [(4096, 2840), (4096, 128)]
+    assert seen == [(4096, 2840)]
 
 
 def test_each_qwen_generation_checks_gpu_residency(monkeypatch):
@@ -669,7 +669,7 @@ def test_truncated_solution_request_replans_only_that_slice(monkeypatch):
     def fake_call(prompt, schema, *args, **kwargs):
         if schema is module.CLASSIFICATION_SCHEMA:
             return {'topic': 'Hàm số mũ, logarit', 'cognitive_level': 'Vận dụng',
-                    'reason': 'Áp dụng quy tắc.'}, '{}'
+                    }, '{}'
         payload = json.loads(prompt.split('DỮ LIỆU ViT5:\n', 1)[1])
         if 'corrected_chunk_solution' in schema['properties']:
             core = payload['stage2_solution_chunk']
@@ -681,7 +681,7 @@ def test_truncated_solution_request_replans_only_that_slice(monkeypatch):
         return {'corrected_question': q['question'],
                 'corrected_choices': q['choices'], 'needs_review': False,
                 'correction_notes': '', 'topic': 'Hàm số mũ, logarit',
-                'cognitive_level': 'Vận dụng', 'reason': 'Áp dụng quy tắc.'}, '{}'
+                'cognitive_level': 'Vận dụng', }, '{}'
 
     monkeypatch.setattr(module, 'call_ollama', fake_call)
     result, audit = correct_question(q, token_counter=lambda text: len(text.split()),
@@ -740,13 +740,13 @@ def test_monolithic_truncation_uses_split_requests(monkeypatch):
         return {'corrected_question': q['question'],
                 'corrected_choices': q['choices'], 'needs_review': False,
                 'correction_notes': '', 'topic': 'Hình học không gian',
-                'cognitive_level': 'Nhận biết', 'reason': 'Nhận dạng.'}, '{}'
+                'cognitive_level': 'Nhận biết'}, '{}'
 
     monkeypatch.setattr(module, 'call_ollama', fake_call)
     result, audit = correct_question(q)
     assert result['solution'] == q['solution']
     assert audit['solution_chunks']
-    assert len(seen) == 4
+    assert len(seen) == 3
 
 
 def test_obvious_topic_conflict_is_flagged_without_relabeling():

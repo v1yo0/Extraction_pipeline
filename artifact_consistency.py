@@ -25,7 +25,7 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def check_output(output_dir, project_root, manifest_override=None):
+def check_output(output_dir, project_root, manifest_override=None, source_path=None):
     """Return a JSON-serializable report without changing source or output files."""
     output = Path(output_dir).resolve()
     project = Path(project_root).resolve()
@@ -63,8 +63,20 @@ def check_output(output_dir, project_root, manifest_override=None):
     if not isinstance(source_name, str) or not isinstance(source_hash, str):
         issue('missing_source_identity')
     else:
-        source = (project / source_name).resolve()
-        if not source.is_relative_to(project) or not source.is_file():
+        source = Path(source_path).resolve() if source_path is not None else (project / source_name).resolve()
+        if not source.is_file() or (source_path is None and not source.is_relative_to(project)):
+            # Standalone audits may inspect a Kaggle artifact from another workspace.
+            # The running pipeline passes its exact input path and skips this scan.
+            for search_root in (Path('/kaggle/input'), Path.cwd()):
+                if not search_root.exists():
+                    continue
+                for cand in search_root.rglob(Path(source_name).name):
+                    if cand.is_file() and _sha256(cand) == source_hash:
+                        source = cand
+                        break
+                if source.is_file() and _sha256(source) == source_hash:
+                    break
+        if not source.is_file():
             issue('source_unavailable', source_file=source_name)
         elif _sha256(source) != source_hash:
             issue('source_hash_mismatch', source_file=source_name)
@@ -186,9 +198,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output_dir', type=Path)
     parser.add_argument('--project-root', type=Path, default=Path(__file__).resolve().parent.parent)
+    parser.add_argument('--source-path', type=Path, help='Exact source PDF path for an artifact outside the project root')
     parser.add_argument('--report', type=Path, help='Optional report file outside the inspected output')
     args = parser.parse_args()
-    report = check_output(args.output_dir, args.project_root)
+    report = check_output(args.output_dir, args.project_root, source_path=args.source_path)
     payload = json.dumps(report, ensure_ascii=False, indent=2)
     if args.report:
         target = args.report.resolve()

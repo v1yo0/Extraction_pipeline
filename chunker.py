@@ -15,10 +15,11 @@ PART = re.compile(
     r'Phần\s+thứ\s+(nhất|hai|ba)'
     r')\b[^\n]*'
 )
-QUESTION = re.compile(r'(?m)(?<!\w)(C[âaÂA]u|c[âaÂA]u)\s+(\d+)\s*(?:\((NB|TH|VD|VDC)\))?\s*([:.)])(?:\s*\(ID\s*:[^)]+\))?')
+QUESTION = re.compile(r'(?m)(?<!\w)(C[âaÂA]u|c[âaÂA]u)\s+(\d+)[ \t]*(?:\((NB|TH|VD|VDC)\)|\(\d+-\d+\))?[ \t]*([:.)]?)(?:[ \t]*\(ID\s*:[^)]+\))?')
 SOLUTION = re.compile(
     r'(?im)^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:'
     r'L[ỜỞOÒIƯUÀa-z]{1,3}[ \t]+GI[ẢÅAảa-z]{1,4}[ \t]+CHI[ \t]+TI[ẾÉa-z]{1,4}|'
+    r'LỜI[ \t]+GIẢI[ \t]+THAM[ \t]+KHẢO|'
     r'H[ƯUỚOỜÓuươoòng]{2,6}[ \t]+D[ẪÃAÂẢÀa-z]{1,4}[ \t]+(?:GI[ẢÅAảa-z]{1,4}|CH[ẤAấm\s]{1,4})(?:[ \t]+CHI[ \t]+TI[ẾÉa-z]{1,4})?(?:[ \t]+THAM[ \t]+KH[ẢÅAa-z]{1,4})?|'
     r'H[ƯUỚOỜÓuươoòng]{2,6}[ \t]+D[ẪÃAÂẢÀa-z]{1,4}[ \t]+TÌM[ \t]+L[ỜỞOÒI][ \t]+GI[ẢÅA]I|'
     r'Đ[ÁA]P[ \t]+[ÁA]N[ \t]+VÀ[ \t]+L[ỜỞOÒI][ \t]+GI[ẢÅA]I(?:[ \t]+CHI[ \t]+TI[ẾÉa-z]{1,4}|[ \t]+ĐỀ[ \t]+SỐ[ \t]+\d+)?|'
@@ -101,7 +102,14 @@ def render_tables_for_question(text, block_ids, blocks):
 
 
 def visible(text):
-    return MATH.sub(lambda m: '\u25a0'*len(m.group()), text)
+    def mask(match):
+        segment = match.group()
+        # A stray dollar sign in PDF text can pair with one many pages later.
+        # Such a match is not a math fragment when it contains exam structure.
+        if re.search(r'(?i)\b(?:c[âa]u\s+\d+|ph[ầa]n\s+(?:I|II|III)\b)', segment):
+            return segment
+        return '\u25a0' * len(segment)
+    return MATH.sub(mask, text)
 
 
 def pick_ordered_markers(matches, expected_keys):
@@ -250,6 +258,15 @@ def parse_part_id(match):
 
 def clean_footer_and_page_noise(text):
     """Strip exam end markers and page footers preserving exact character offsets."""
+    matrix = re.search(r'(?im)^[ \t]*MA[ \t]+TRẬN[ \t]+ĐỀ[ \t]+THI\b', text)
+    if matrix:
+        first_question = re.search(r'(?im)^[ \t]*(?:»[ \t]*)?C[âa]u[ \t]+\d+[ \t]*[:.)]', text)
+        if first_question and matrix.start() < first_question.start():
+            later_exam = re.search(r'(?im)^[ \t]*ĐỀ[ \t]+THI\b[^\n]*',
+                                   text[matrix.end():first_question.start()])
+            if later_exam:
+                cut = matrix.end() + later_exam.start()
+                text = ' ' * cut + text[cut:]
     # Strip exam end markers like "----- HÉT ---" or "--- HẾT ---" preserving length
     text = re.sub(r'(?im)^\s*[-–—=]+\s*H[EÊÉeêé]T\s*[-–—=]+.*$', lambda m: ' ' * len(m.group()), text)
     # Strip standalone page footers: "Trang 1/5", "Trang 1" preserving length
@@ -518,30 +535,54 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
 
     vis = visible(text)
     skipped_question_markers = []
+    last_question_number = None
+    bare_solution_start = next((m.end() for m in SOLUTION.finditer(text)
+                                if re.search(r'(?i)(?:LỜI\s+GIẢI\s+(?:THAM\s+KHẢO|CHI\s+TIẾT)|HƯỚNG\s+DẪN\s+GIẢI\s+CHI\s+TIẾT)', m.group())), None)
     for m in QUESTION.finditer(vis):
         word = m.group(1)
         start = m.start()
         sep = m.group(4)
 
+        # A bare "Câu 1" is common in detailed reference solutions, but also
+        # appears in answer grids, specification matrices and prose references.
+        # Require the explicit detailed-solution heading for this variant.
+        if not sep and (bare_solution_start is None or start < bare_solution_start):
+            continue
+
         line_start = text.rfind('\n', 0, start)
         prefix_line = text[line_start+1:start] if line_start != -1 else text[:start]
-        is_line_start = bool(re.fullmatch(r'\s*(?:#{1,6}\s*)?(?:\*\*)?', prefix_line))
+        is_line_start = bool(re.fullmatch(
+            r'\s*(?:#{1,6}\s*)?(?:\*\*)?(?:[»•●▪◦]\s*)?',
+            prefix_line))
         is_after_part_heading = bool(PART.match(prefix_line))
         is_after_end_symbol = bool(re.search(r'[□■]\s*$', prefix_line))
+        # MinerU sometimes joins the next question to the final sentence of
+        # the previous solution. Promote only a sequential marker with a
+        # sentence boundary and a complete A-D option set in its own body.
+        next_marker = QUESTION.search(vis, m.end())
+        candidate_body = vis[m.end():next_marker.start() if next_marker else len(vis)]
+        inline_next_question = (
+            last_question_number is not None
+            and int(m.group(2)) == last_question_number + 1
+            and bool(re.search(r'[.!?]\s*$', prefix_line))
+            and all(re.search(rf'(?<!\w){label}[.:]\s*', candidate_body)
+                    for label in 'ABCD')
+        )
 
-        prefix_context = text[max(0, start-40):start]
-        is_instruction = bool(re.search(r'(?i)\b(?:t[ừù]|đ[ếênN]|đn|t[ớơ]i)\s+(?:c[âaÂA]u\s+\d+\s+(?:đ[ếênN]|đn|t[ớơ]i)\s+)?$', prefix_context))
+        prefix_context = text[max(0, start-60):start]
+        is_instruction = bool(re.search(r'(?i)\b(?:t[ừùu]|đ[ếêe]n|đn|t[ớơo]i)\s*(?:[*_]*\s*c[âaÂA]u\s+\d+\s*[*_]*\s*(?:đ[ếêe]n|đn|t[ớơo]i))?\s*[*_]*\s*$', prefix_context))
 
         if is_instruction:
             continue
         if word[0].islower() and not is_line_start:
             continue
         if not is_line_start and not is_after_part_heading and sep != ':' and not m.group(3):
-            if not is_after_end_symbol:
+            if not is_after_end_symbol and not inline_next_question:
                 skipped_question_markers.append(start)
                 continue
 
         events.append((start, 'question', m))
+        last_question_number = int(m.group(2))
 
     events.sort(key=lambda e: (e[0], 0 if e[1]=='part' else (1 if e[1]=='solution' else 2)))
 
@@ -550,20 +591,27 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
     for position in skipped_question_markers:
         page = next((p for a, b, p in page_spans if a <= position < b), None)
         document_issues.append(f'unparsed_question_marker:page{page or "unknown"}:offset{position}')
-    part_seen = set()
+    part_heading_seen = set()
     pending_prefix = {}
+    continuous_part_one_offset = None
+    continuous_part_two_offset = None
+    continuous_part_three_offset = None
 
     for i, (start, event, match) in enumerate(events):
         end = events[i+1][0] if i+1 < len(events) else len(text)
         if event == 'solution':
             stream = 'solution'
+            part = 1
+            for n, vals in table_answers(text[match.end():end], part).items():
+                tables.setdefault((part, n), []).extend(vals)
             continue
         if event == 'part':
-            part = parse_part_id(match)
-            if part in part_seen:
+            parsed_p = parse_part_id(match)
+            if parsed_p in part_heading_seen:
                 stream = 'solution'
             else:
-                part_seen.add(part)
+                part_heading_seen.add(parsed_p)
+            part = parsed_p
             for n, vals in table_answers(text[match.end():end], part).items():
                 tables.setdefault((part, n), []).extend(vals)
             continue
@@ -572,19 +620,80 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
         raw_body = text[match.end():end].strip()
         raw_body = re.split(r'(?im)^\s*[-–—=]+\s*H[EÊÉeêé]T\s*[-–—=]*\s*$', raw_body)[0].strip()
 
-        # A missing section heading must not turn a new exam part into the
-        # answer stream of the previous part. Infer only from a fresh number
-        # cycle plus the next part's distinctive answer format.
-        if stream == 'exam' and n == 1 and (part, 1) in records:
-            if part == 1 and all(re.search(rf'(?m)(?:^|\n)\s*{label}[).]\s+', raw_body)
-                                 for label in 'abcd'):
-                part = 2
-                part_seen.add(part)
-                document_issues.append('part_boundary_inferred:true_false')
-            elif part == 2 and re.search(r'(?i)\bK\s*Q\s*:', raw_body):
-                part = 3
-                part_seen.add(part)
-                document_issues.append('part_boundary_inferred:short_answer')
+        if (stream == 'exam' and part == 1 and n > 12
+                and not any(k[0] == 1 and records[k]['exam'] for k in records)):
+            continuous_part_one_offset = n - 1
+            document_issues.append('part_boundary_inferred:continuous_first_part_numbering')
+        if part == 1 and continuous_part_one_offset and n > continuous_part_one_offset:
+            n -= continuous_part_one_offset
+
+        # Some papers number the true/false part 13-16 after 1-12, then
+        # restart at 1 for short answers. Learn the offset from the exam's
+        # true/false evidence and reuse it in the solution section.
+        if (stream == 'exam' and part in (1, 2) and n > (4 if part == 2 else 12)
+                and all((1, k) in records and records[(1, k)]['exam']
+                        for k in range(1, 13))
+                and not any(k[0] == 2 and records[k]['exam'] for k in records)
+                and (part == 2 or (
+                    re.search(r'(?i)đúng\s*(?:/|hay|hoặc|và|\s)\s*sai', raw_body)
+                    and all(re.search(rf'(?m)(?:^|\n)\s*{label}[).]\s+', raw_body)
+                            for label in 'bcd')))):
+            continuous_part_two_offset = n - 1
+            part = 2
+            document_issues.append('part_boundary_inferred:continuous_numbering')
+        if part == 2 and continuous_part_two_offset and n > continuous_part_two_offset:
+            n -= continuous_part_two_offset
+        if (stream == 'exam' and part == 3 and n > 6
+                and not any(k[0] == 3 and records[k]['exam'] for k in records)):
+            continuous_part_three_offset = n - 1
+            document_issues.append('part_boundary_inferred:continuous_short_answer_numbering')
+        if part == 3 and continuous_part_three_offset and n > continuous_part_three_offset:
+            n -= continuous_part_three_offset
+
+        # Handle question number restarts (1 -> 1)
+        if n == 1 and (part, 1) in records and bool(records[(part, 1)][stream]):
+            if stream == 'solution':
+                if part == 1:
+                    part = 2
+                    document_issues.append('solution_part_boundary_inferred:true_false')
+                elif part == 2:
+                    part = 3
+                    document_issues.append('solution_part_boundary_inferred:short_answer')
+            else: # stream == 'exam'
+                if part == 1:
+                    has_tf = all(re.search(rf'(?m)(?:^|\n)\s*{label}[).]\s+', raw_body) for label in 'abcd')
+                    # A full first part is not evidence that the next Câu 1
+                    # starts part II: an unheaded answer section restarts at 1
+                    # too. Accept a displaced heading only if it occurs within
+                    # the first four questions of the new numbering cycle.
+                    nearby_part_two = False
+                    nearby_questions = 0
+                    for _, next_event, next_match in events[i + 1:]:
+                        if next_event == 'solution':
+                            break
+                        if next_event == 'part' and parse_part_id(next_match) == 2:
+                            nearby_part_two = True
+                            break
+                        if next_event == 'question':
+                            nearby_questions += 1
+                            if nearby_questions >= 4:
+                                break
+                    if has_tf or nearby_part_two:
+                        part = 2
+                        document_issues.append('part_boundary_inferred:true_false')
+                    else:
+                        stream = 'solution'
+                        document_issues.append('number_restart_used_as_solution_boundary')
+                elif part == 2:
+                    part = 3
+                    document_issues.append('part_boundary_inferred:short_answer')
+                elif part == 3:
+                    if len([k for k in records if k[0] == 3 and records[k]['exam']]) >= 6:
+                        stream = 'solution'
+                        part = 1
+                        document_issues.append('exam_end_number_restart_used_as_solution_boundary')
+                    else:
+                        document_issues.append('ambiguous_short_answer_number_restart')
         key = (part, n)
 
         # Attach any pending prefix from previous question in the same stream
@@ -630,7 +739,7 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
         })
 
         # Number restart in an unsectioned legacy exam starts its solution stream.
-        if stream == 'exam' and info['exam']:
+        if stream == 'exam' and info['exam'] and not part_heading_seen and part == 1:
             stream = 'solution'
             document_issues.append('number_restart_used_as_solution_boundary')
 
@@ -866,7 +975,7 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
 
     if not questions:
         document_issues.append('no_questions_detected')
-    for declared_part in part_seen:
+    for declared_part in part_heading_seen:
         if not any(q['part'] == declared_part for q in questions):
             document_issues.append(f'part_heading_without_questions:part{declared_part}')
     for part in sorted({q['part'] for q in questions}):

@@ -374,7 +374,7 @@ def extract_pdf(pdf, destination, mode='ocr', executable=None, tier=None):
         return text, spans
 
     executable = (executable or os.environ.get('MINERU_EXE') or
-                  shutil.which('mineru-kit') or shutil.which('mineru'))
+                  shutil.which('mineru-kit') or shutil.which('mineru') or shutil.which('magic-pdf'))
     if not executable:
         raise RuntimeError('MinerU not found. Set MINERU_EXE or pass --mineru-exe.')
 

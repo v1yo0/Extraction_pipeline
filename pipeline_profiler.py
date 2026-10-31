@@ -33,7 +33,7 @@ DIGEST_PATTERN = re.compile(r'^(?:sha256:)?[a-fA-F0-9]{64}$')
 
 KNOWN_MODELS = {
     'qwen2.5:3b-instruct-q5_K_M', 'qwen2.5:7b-instruct-q5_K_M',
-    'qwen2.5:14b-instruct-q5_K_M', 'qwen2.5:72b-instruct-q5_K_M',
+    'qwen2.5:14b-instruct-q5_K_M', 'qwen2.5:14b-instruct-q4_K_M', 'qwen2.5:72b-instruct-q5_K_M',
     'source_rules_v1', 'qwen2.5:3b', 'qwen2.5:7b', 'qwen2.5:14b',
     'deepseek-math:7b', 'deepseek-math:7b-instruct'
 }

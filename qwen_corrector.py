@@ -53,10 +53,16 @@ SCHEMA_MULTIPLE_CHOICE = {
             "additionalProperties": False
         },
         "corrected_solution": {"type": "string"},
+        "topic": {"type": "string", "enum": PROJECT_METADATA_TOPICS},
+        "cognitive_level": {"type": "string", "enum": list(BLOOM_MAP.values())},
         "needs_review": {"type": "boolean"},
         "correction_notes": {"type": "string"}
     },
-    "required": ["corrected_question", "corrected_choices", "corrected_solution", "needs_review", "correction_notes"],
+    "required": [
+        "corrected_question", "corrected_choices", "corrected_solution",
+        "topic", "cognitive_level",
+        "needs_review", "correction_notes"
+    ],
     "additionalProperties": False
 }
 
@@ -79,10 +85,16 @@ SCHEMA_TRUE_FALSE = {
             "maxItems": 4
         },
         "corrected_solution": {"type": "string"},
+        "topic": {"type": "string", "enum": PROJECT_METADATA_TOPICS},
+        "cognitive_level": {"type": "string", "enum": list(BLOOM_MAP.values())},
         "needs_review": {"type": "boolean"},
         "correction_notes": {"type": "string"}
     },
-    "required": ["corrected_question", "corrected_statements", "corrected_solution", "needs_review", "correction_notes"],
+    "required": [
+        "corrected_question", "corrected_statements", "corrected_solution",
+        "topic", "cognitive_level",
+        "needs_review", "correction_notes"
+    ],
     "additionalProperties": False
 }
 
@@ -91,10 +103,16 @@ SCHEMA_SHORT_ANSWER = {
     "properties": {
         "corrected_question": {"type": "string"},
         "corrected_solution": {"type": "string"},
+        "topic": {"type": "string", "enum": PROJECT_METADATA_TOPICS},
+        "cognitive_level": {"type": "string", "enum": list(BLOOM_MAP.values())},
         "needs_review": {"type": "boolean"},
         "correction_notes": {"type": "string"}
     },
-    "required": ["corrected_question", "corrected_solution", "needs_review", "correction_notes"],
+    "required": [
+        "corrected_question", "corrected_solution",
+        "topic", "cognitive_level",
+        "needs_review", "correction_notes"
+    ],
     "additionalProperties": False
 }
 
@@ -126,10 +144,16 @@ SCHEMA_STEM_MULTIPLE_CHOICE = {
             "required": ["A", "B", "C", "D"],
             "additionalProperties": False
         },
+        "topic": {"type": "string", "enum": PROJECT_METADATA_TOPICS},
+        "cognitive_level": {"type": "string", "enum": list(BLOOM_MAP.values())},
         "needs_review": {"type": "boolean"},
         "correction_notes": {"type": "string"}
     },
-    "required": ["corrected_question", "corrected_choices", "needs_review", "correction_notes"],
+    "required": [
+        "corrected_question", "corrected_choices",
+        "topic", "cognitive_level",
+        "needs_review", "correction_notes"
+    ],
     "additionalProperties": False
 }
 
@@ -151,10 +175,16 @@ SCHEMA_STEM_TRUE_FALSE = {
             "minItems": 4,
             "maxItems": 4
         },
+        "topic": {"type": "string", "enum": PROJECT_METADATA_TOPICS},
+        "cognitive_level": {"type": "string", "enum": list(BLOOM_MAP.values())},
         "needs_review": {"type": "boolean"},
         "correction_notes": {"type": "string"}
     },
-    "required": ["corrected_question", "corrected_statements", "needs_review", "correction_notes"],
+    "required": [
+        "corrected_question", "corrected_statements",
+        "topic", "cognitive_level",
+        "needs_review", "correction_notes"
+    ],
     "additionalProperties": False
 }
 
@@ -162,10 +192,16 @@ SCHEMA_STEM_SHORT_ANSWER = {
     "type": "object",
     "properties": {
         "corrected_question": {"type": "string"},
+        "topic": {"type": "string", "enum": PROJECT_METADATA_TOPICS},
+        "cognitive_level": {"type": "string", "enum": list(BLOOM_MAP.values())},
         "needs_review": {"type": "boolean"},
         "correction_notes": {"type": "string"}
     },
-    "required": ["corrected_question", "needs_review", "correction_notes"],
+    "required": [
+        "corrected_question",
+        "topic", "cognitive_level",
+        "needs_review", "correction_notes"
+    ],
     "additionalProperties": False
 }
 
@@ -1404,10 +1440,13 @@ def validate_math_invariants(original_text, corrected_text):
 
 # --- 3. SYSTEM PROMPTS ---
 
-BASE_SYSTEM_INSTRUCTION = """Bạn là người hiệu đính tiếng Việt cho đề Toán THPT. Đầu vào là văn bản ĐÃ QUA ViT5; chỉ thực hiện lượt sửa chính tả/OCR thứ hai.
+BASE_SYSTEM_INSTRUCTION = """Bạn là người hiệu đính tiếng Việt và phân loại cho đề Toán THPT. Đầu vào là văn bản ĐÃ QUA ViT5; thực hiện hiệu đính lỗi OCR kết hợp phân loại bài toán.
 Chỉ sửa lỗi mất dấu, dấu sai, chữ OCR sai hoặc từ tiếng Việt không có nghĩa khi ngữ cảnh xác định được chắc chắn. Giữ nguyên ý nghĩa, thứ tự và toàn bộ dữ kiện của đề, phương án, mệnh đề và lời giải. Không diễn đạt lại, tóm tắt, thêm bước giải, tự giải hay sửa đáp án.
 Ranh giới trường: corrected_question chỉ chứa nội dung stage2_question; corrected_solution chỉ chứa nội dung stage2_solution. Không chép đề hoặc các phương án/mệnh đề vào lời giải, và không đưa lời giải vào đề hay mệnh đề. Nếu văn bản đầu vào đã bị lặp, chỉ hiệu đính trong phạm vi từng trường, không tự sáng tác phần thiếu.
 Giữ Y HỆT mọi số, dấu số, biến, toán tử, công thức LaTeX, bảng, hình/đường dẫn ảnh, nhãn phương án và trình tự phép tính. Không chuẩn hóa, tính lại hay bọc lại công thức. Không đổi định dạng Markdown/HTML. Nếu không chắc một chữ, giữ nguyên chữ đó và đặt needs_review=true kèm correction_notes.
+Phân loại cùng lượt:
+- topic: Chọn chính xác 1 chủ đề phù hợp nhất từ danh mục chuẩn.
+- cognitive_level: Chọn 1 trong 4 mức độ: 'Nhận biết', 'Thông hiểu', 'Vận dụng', 'Vận dụng cao'.
 Chỉ trả JSON đúng schema. corrected_* là toàn bộ văn bản sau sửa; không được cắt ngắn."""
 
 TYPE_INSTRUCTIONS = {
@@ -1538,12 +1577,12 @@ def get_qwen_tokenizer():
     import os
     from tokenizers import Tokenizer
     paths = glob.glob(
-        os.path.expanduser('~/.cache/huggingface/hub/models--Qwen--Qwen2.5-3B-Instruct/**/tokenizer.json'),
+        os.path.expanduser('~/.cache/huggingface/hub/models--Qwen--Qwen2.5*/**/tokenizer.json'),
         recursive=True,
     )
     if not paths:
-        raise RuntimeError('Qwen tokenizer unavailable for strict context planning')
-    _QWEN_TOKENIZER = Tokenizer.from_file(paths[0])
+        paths = glob.glob(os.path.expanduser('~/.cache/huggingface/hub/**/Qwen*/**/tokenizer.json'), recursive=True)
+    _QWEN_TOKENIZER = Tokenizer.from_file(paths[0]) if paths else Tokenizer.from_pretrained('Qwen/Qwen2.5-14B-Instruct')
     return _QWEN_TOKENIZER
 
 
@@ -1637,7 +1676,7 @@ def build_stem_prompt(
             {'key': s.get('key'), 'text': s.get('text')}
             for s in question.get('statements', [])]
     native_reference = question.get('provenance', {}).get('native_exam_reference', '')[:2000]
-    return (BASE_SYSTEM_INSTRUCTION + '\nChỉ hiệu đính câu hỏi và phương án/mệnh đề.\n'
+    return (BASE_SYSTEM_INSTRUCTION + '\nChỉ hiệu đính câu hỏi và phương án/mệnh đề kết hợp phân loại topic, cognitive_level.\n'
             'THAM CHIẾU CHỮ PDF GỐC (chỉ dùng xác nhận từ tiếng Việt, bỏ qua công thức rối):\n' +
             native_reference + '\nDỮ LIỆU ViT5:\n' +
             json.dumps(payload, ensure_ascii=False, separators=(',', ':')))
@@ -2106,7 +2145,22 @@ def require_qwen_gpu(base_url, model, *, preload=False):
     if not isinstance(running, dict) or not isinstance(running.get('models'), list):
         raise RuntimeError('Ollama /api/ps returned an invalid model list; Qwen GPU use is unverified')
     matches = [item for item in running['models'] if isinstance(item, dict)
-               and model in (item.get('name'), item.get('model'))]
+               and (model in (item.get('name'), item.get('model')) or item.get('name', '').startswith(model) or model in str(item.get('name', '')))]
+    if not matches and not preload:
+        payload = {'model': model, 'prompt': '', 'stream': False, 'keep_alive': '30m'}
+        request = urllib.request.Request(
+            endpoint + '/api/generate', data=json.dumps(payload).encode('utf-8'),
+            headers={'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                json.load(response)
+            with urllib.request.urlopen(endpoint + '/api/ps', timeout=10) as response:
+                running = json.load(response)
+            if isinstance(running, dict) and isinstance(running.get('models'), list):
+                matches = [item for item in running['models'] if isinstance(item, dict)
+                           and (model in (item.get('name'), item.get('model')) or item.get('name', '').startswith(model) or model in str(item.get('name', '')))]
+        except Exception:
+            pass
     if not matches:
         raise RuntimeError(f'Qwen model {model} is not resident in Ollama; GPU use is unverified')
     try:
@@ -3356,31 +3410,34 @@ def correct_question(
                         projection_issues.append(f'qwen_constrained_to_source:statements.{key}')
                     item['text'] = constrained
 
-        try:
-            classification_input = dict(original)
-            classification_input['question'] = candidate['corrected_question']
-            classification_input['solution'] = candidate['corrected_solution']
-            if qtype == 'multiple_choice':
-                classification_input['choices'] = candidate['corrected_choices']
-            elif qtype == 'true_false':
-                classification_input['statements'] = candidate['corrected_statements']
-            classification_prompt = build_classification_prompt(classification_input)
-            classified, classification_raw = call_ollama_with_length_retry(
-                classification_prompt, CLASSIFICATION_SCHEMA, model, base_url, timeout,
-                num_ctx=context_for_prompt(classification_prompt, counter, 256, num_ctx),
-                num_predict=128, counter=counter, profiler=profiler,
-                profile_meta={'task_type': 'math_classification',
-                              'question_id': original.get('id'), 'field_or_chunk': 'classification'},
-                max_retry_predict=256)
-            classified = normalize_classification(classified)
-            if fused_labels(classified) is None:
-                classification_issue = 'qwen_math_classification_invalid'
-            else:
-                candidate.update({key: classified[key] for key in
-                                  ('topic', 'cognitive_level')})
-                classification_applied = True
-        except (ValueError, RuntimeError, urllib.error.URLError) as exc:
-            classification_issue = f'qwen_math_classification_failed:{type(exc).__name__}'
+        if fused_labels(candidate) is not None:
+            classification_applied = False
+        else:
+            try:
+                classification_input = dict(original)
+                classification_input['question'] = candidate['corrected_question']
+                classification_input['solution'] = candidate['corrected_solution']
+                if qtype == 'multiple_choice':
+                    classification_input['choices'] = candidate['corrected_choices']
+                elif qtype == 'true_false':
+                    classification_input['statements'] = candidate['corrected_statements']
+                classification_prompt = build_classification_prompt(classification_input)
+                classified, classification_raw = call_ollama_with_length_retry(
+                    classification_prompt, CLASSIFICATION_SCHEMA, model, base_url, timeout,
+                    num_ctx=context_for_prompt(classification_prompt, counter, 256, num_ctx),
+                    num_predict=128, counter=counter, profiler=profiler,
+                    profile_meta={'task_type': 'math_classification',
+                                  'question_id': original.get('id'), 'field_or_chunk': 'classification'},
+                    max_retry_predict=256)
+                classified = normalize_classification(classified)
+                if fused_labels(classified) is None:
+                    classification_issue = 'qwen_math_classification_invalid'
+                else:
+                    candidate.update({key: classified[key] for key in
+                                      ('topic', 'cognitive_level')})
+                    classification_applied = True
+            except (ValueError, RuntimeError, urllib.error.URLError) as exc:
+                classification_issue = f'qwen_math_classification_failed:{type(exc).__name__}'
 
         floor_level, _ = minimum_bloom_from_evidence(original)
         order = {'Nhận biết': 0, 'Thông hiểu': 1, 'Vận dụng': 2, 'Vận dụng cao': 3}

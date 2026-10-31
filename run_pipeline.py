@@ -129,14 +129,21 @@ def normalize_cognitive_level(bloom_val):
     return COGNITIVE_LEVEL_MAP.get(norm, norm.lower())
 
 
-def stage1_structure_errors(document_issues):
+def stage1_structure_errors(document_issues, questions=None):
     """Stop before expensive models when question coverage is incomplete."""
     critical = (
         'unparsed_question_marker:', 'question_number_gaps:',
         'part_heading_without_questions:', 'orphan_solution:',
         'missing_solution_section', 'no_questions_detected',
     )
-    return [issue for issue in document_issues if issue.startswith(critical)]
+    errors = [issue for issue in document_issues if issue.startswith(critical)]
+    if questions is not None:
+        for part, expected in ((1, 12), (2, 4), (3, 6)):
+            actual = sorted(q['question_number'] for q in questions
+                            if q['part'] == part)
+            if actual != list(range(1, expected + 1)):
+                errors.append(f'question_coverage:part{part}:expected1-{expected}:actual{actual}')
+    return errors
 
 
 def get_relative_source_path(pdf_path) -> str:
@@ -779,7 +786,7 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
         profiler.end_stage('stage_parse_and_chunk')
         if not questions:
             raise ValueError('MinerU produced no questions')
-        structure_errors = stage1_structure_errors(document_issues)
+        structure_errors = stage1_structure_errors(document_issues, questions)
         if structure_errors:
             raise ValueError('MinerU question coverage incomplete: ' + ', '.join(structure_errors))
         profiler.set_question_count(len(questions))
@@ -826,12 +833,14 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
 
                 print(f'  Using LLM concurrency: {llm_concurrency} workers', flush=True)
 
+                worker_limits = {'num_ctx': 8192}
                 def _correct_worker(item):
                     idx, q_item = item
                     try:
                         corr_q, rec = correct_question(
                             q_item, model=model, base_url=base_url,
                             source_blocks=blocks, source_audit=source_audit,
+                            limits=worker_limits,
                             profiler=profiler)
                     except Exception as exc:
                         raise RuntimeError(f'Stage 3 {q_item["id"]}: {exc}') from exc
@@ -1157,7 +1166,7 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
             'artifact_sha256': artifact_hashes
         }
         from Extraction_pipeline.artifact_consistency import check_output
-        consistency = check_output(output, workspace, manifest_override=manifest)
+        consistency = check_output(output, workspace, manifest_override=manifest, source_path=pdf)
         if not consistency['passed']:
             raise ValueError('Artifact consistency gate failed: ' + ', '.join(
                 item['code'] for item in consistency['issues'] if item['severity'] == 'error'
@@ -1294,7 +1303,16 @@ def main():
                     'status': 'failed', 'error_type': type(exc).__name__,
                     'error': str(exc),
                 })
-            raise
+            if not args.input.is_dir():
+                raise
+            failure = {
+                'source_file': str(pdf), 'source_sha256': sha256(pdf),
+                'status': 'failed', 'error_type': type(exc).__name__,
+                'error': str(exc),
+            }
+            results.append(failure)
+            print(f'Failed {pdf}: {type(exc).__name__}: {exc}', flush=True)
+            continue
 
     if args.input.is_dir():
         args.output.mkdir(parents=True, exist_ok=True)
