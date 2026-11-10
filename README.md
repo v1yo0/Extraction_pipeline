@@ -4,6 +4,17 @@ Pipeline xử lý đề thi Toán THPT từ PDF thô sang JSON 9 trường theo 
 
 Mỗi lượt chạy thành công lưu câu hỏi trích xuất vào `candidate_questions.json` cùng bằng chứng trong `provenance.jsonl`, đồng thời xuất dữ liệu 9 trường vào `questions.json`. Khi chưa qua cổng kiểm định hoặc chưa duyệt nguồn, `manifest.json` ghi `draft_export=true` và `publication_ready=false`; cần đối chiếu `candidate_questions.json` và `quality.json` trước khi dùng dữ liệu.
 
+## Hai dạng đề được xử lý
+
+Pipeline xác định sự hiện diện của lời giải theo từng câu, vì một PDF có thể chứa cả câu có lời giải và câu chỉ có đáp án.
+
+| Dạng nguồn | Cách lấy đáp án và lời giải | Khi nguồn không đủ rõ |
+| :--- | :--- | :--- |
+| **Đề có lời giải** | Ghép lời giải với câu tương ứng và ưu tiên đáp án có chứng cứ trong lời giải; đối chiếu bảng đáp án nếu có. `solution` giữ nội dung lời giải từ nguồn sau hiệu đính. Lời giải dài được chia thành các đoạn để Qwen xử lý. | Đáp án mâu thuẫn với bảng hoặc lời giải không ghép chắc chắn được sẽ có cảnh báo để rà soát. |
+| **Đề không có lời giải** | Giữ `solution: ""`. Chỉ nhận đáp án từ bảng đáp án/phụ lục khi xác định được duy nhất; nếu bảng có nhiều mã đề thì phải khớp mã in trên đề. Phụ lục đáp án không được nhận nhầm thành câu hỏi mới. Qwen hiệu đính câu hỏi và phương án/mệnh đề, không tự tạo lời giải. | Đáp án thiếu, trùng hoặc mơ hồ được để trống và gắn `review_issues`; pipeline vẫn có thể tạo candidate để người đọc rà soát. |
+
+Cả hai dạng đều đi qua cùng hai stage MinerU → Qwen và cùng cổng kiểm định. Chạy PDF thô tạo bản xuất 9 trường dạng nháp; `publication_ready` chỉ có thể bật sau khi candidate đã được đóng băng, kiểm tra đạt và nguồn được duyệt.
+
 ---
 
 ## 1. Cấu trúc dữ liệu đầu ra chuẩn 9 trường (`questions.json`)

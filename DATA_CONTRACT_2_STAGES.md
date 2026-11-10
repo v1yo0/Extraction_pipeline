@@ -6,6 +6,8 @@
 
 Mỗi run tạo `source.md`, `blocks.json`, `spans.json`, `extraction_audit.json`, `rawimg/` và `images/`. `rawimg/` giữ toàn bộ ảnh nguồn MinerU và ảnh crop hỗ trợ đọc phương án; `images/` giữ hình được dùng trong đề, phương án, mệnh đề hoặc lời giải, mỗi nội dung ảnh chỉ một bản. Field `images` của câu trỏ đến những hình tương ứng trong `images/`. `blocks.json` giữ ID block, trang, bbox, thứ tự đọc, loại, văn bản và asset. Parser tạo câu hỏi, phương án, mệnh đề, đáp án và lời giải có liên kết nguồn. `snapshots.stage1_mineru` đóng băng các trường văn bản trước khi Qwen sửa. Thiếu trang không trắng, block, span hoặc asset bắt buộc là lỗi run.
 
+Nguồn có lời giải được ghép lời giải và ưu tiên đáp án có chứng cứ từ đó; bảng đáp án là nguồn đối chiếu. Nguồn không có lời giải giữ `solution: ""`, chỉ lấy đáp án từ bảng khi xác định được duy nhất và khớp mã đề nếu bảng có nhiều mã. Phụ lục chỉ chứa đáp án không tạo thêm câu hỏi. Khi đáp án thiếu hoặc mâu thuẫn, câu được gắn `review_issues` thay vì suy đoán. Quy tắc này áp dụng theo từng câu trong cùng PDF.
+
 ## Stage 2: Qwen
 
 Qwen nhận **chỉ văn bản** từ MinerU và đoạn văn xuôi tham chiếu từ lớp text của đúng trang PDF gốc; ảnh không được gửi cho model. Lớp text PDF chỉ hỗ trợ xác nhận sửa chữ; công thức và cấu trúc toán giữ từ MinerU. Lượt hiệu đính đề xuất sửa lỗi OCR, dấu và khoảng trắng. Lời giải vượt context hoặc bị cắt output được chia chunk; mỗi chunk phải hợp schema và các chunk phải phân vùng liên tục, không chồng lấp. Nghi vấn thiếu nội dung được gắn `review_issues`. Với câu không có lời giải, request toàn câu bị cắt được thử lại bằng schema câu hỏi và phương án/mệnh đề, giữ `solution` rỗng. Một request độc lập phân loại topic và mức Bloom theo thao tác giải.
