@@ -1,6 +1,14 @@
-"""Offline contracts for verbatim Qwen output and Stage 2 handoff."""
+"""Offline contracts for verbatim Qwen output and MinerU handoff."""
 import copy
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def offline_token_counter(monkeypatch):
+    """These mocked Qwen tests must not depend on a cached model tokenizer."""
+    import Extraction_pipeline.qwen_corrector as module
+    monkeypatch.setattr(module, 'count_qwen_tokens',
+                        lambda value: max(1, len(value.encode('utf-8')) // 4) if value else 0)
 
 from Extraction_pipeline.qwen_corrector import (
     build_correction_prompt, context_for_prompt, correct_question, merge_solution_chunks,
@@ -8,7 +16,7 @@ from Extraction_pipeline.qwen_corrector import (
     call_ollama_with_length_retry, call_ollama, require_qwen_gpu, unload_qwen_model,
 )
 from Extraction_pipeline.run_pipeline import (
-    refresh_missing_mc_answers_after_stage2, topic_evidence_issues,
+    prepare_mineru_questions_for_qwen, refresh_missing_mc_answers_from_source, topic_evidence_issues,
     extract_native_question_excerpt, extract_native_question_across_pages,
 )
 
@@ -20,7 +28,7 @@ def sample_question():
         'choices': {'A': '$x=2$', 'B': '$x=3$', 'C': '$x=4$', 'D': '$x=5$'},
         'solution': 'Loi giai. Chọn đáp án A', 'answer': None,
         'statements': [], 'review_issues': ['answer_missing_or_conflicting'],
-        'snapshots': {'stage2_vietnamese': {'status': 'applied', 'question': 'Cho ham so $x=2$.'}},
+        'snapshots': {'stage1_mineru': {'question': 'Cho ham so $x=2$.'}},
         'diffs': {}, 'provenance': {
             'pages': {'solution': [1]}, 'block_ids': {'solution': ['p1_b1']},
             'answer_candidates': [], 'answer_decision': {'needs_review': True},
@@ -39,10 +47,23 @@ def response(q, **overrides):
     return result
 
 
-def test_prompt_uses_only_vit5_fields():
+def test_mineru_handoff_freezes_raw_text_before_qwen():
+    q = sample_question()
+    q['snapshots'] = {}
+    q['provenance']['native_exam_reference'] = 'Cho hàm số $x=2$.'
+    prepare_mineru_questions_for_qwen([q])
+    assert q['snapshots']['stage1_mineru']['question'] == 'Cho ham so $x=2$.'
+    assert set(q['snapshots']) == {'stage1_mineru'}
+    corrected, _ = correct_question(q, mock_response=response(q))
+    assert corrected['snapshots']['stage2_qwen']['status'] == 'applied'
+    assert 'stage1_to_stage2' in corrected['diffs']
+    assert set(corrected['snapshots']) == {'stage1_mineru', 'stage2_qwen'}
+
+
+def test_prompt_uses_only_mineru_fields():
     q = sample_question()
     prompt = build_correction_prompt(q, source_blocks=[{'block_id': 'p1_b1', 'text': 'OLD_OCR_SECRET'}])
-    assert 'stage2_question' in prompt and q['question'] in prompt
+    assert 'mineru_question' in prompt and q['question'] in prompt
     assert 'OLD_OCR_SECRET' not in prompt
     assert 'locked_answer_reference' not in prompt
     assert 'Giữ Y HỆT mọi số' in prompt
@@ -217,7 +238,7 @@ def test_native_pdf_keeps_protected_math_and_unrelated_prose():
 def test_coordinate_axes_are_protected_and_pdf_grounded():
     from Extraction_pipeline.qwen_corrector import (
         preserve_source_structure, repair_prose_from_native)
-    from Extraction_pipeline.vietnamese_corrector import mask_math_and_decorations
+    from Extraction_pipeline.text_protection import mask_math_and_decorations
 
     source = 'Đồ thị cắt trục Oy tại M(-2; 0), cắt trc Ox ti $N(0; -2)$.'
     reference = 'Đồ thị cắt trục Ox tại M(-2; 0), cắt trục\nOy tại N(0; -2).'
@@ -278,11 +299,11 @@ def test_integral_differential_requires_matching_pdf_evidence():
 
 
 def test_missing_answer_can_use_explicit_native_pdf_solution():
-    from Extraction_pipeline.run_pipeline import refresh_missing_mc_answers_after_stage2
+    from Extraction_pipeline.run_pipeline import refresh_missing_mc_answers_from_source
     q = sample_question()
     q['solution'] = 'L gii. Chn dp n.'
     q['provenance']['native_solution_reference'] = 'Lời giải. Chọn đáp án C.'
-    refresh_missing_mc_answers_after_stage2([q])
+    refresh_missing_mc_answers_from_source([q])
     assert q['answer'] == 'C'
     assert q['provenance']['answer_source'] == 'native_pdf_solution'
 
@@ -341,7 +362,7 @@ def test_qwen_text_is_saved_verbatim_even_with_warnings():
     assert result['question'] == candidate['corrected_question']
     assert result['solution'] == candidate['corrected_solution']
     assert result['choices'] == candidate['corrected_choices']
-    assert result['snapshots']['stage3_qwen']['applied_question'] == candidate['corrected_question']
+    assert result['snapshots']['stage2_qwen']['applied_question'] == candidate['corrected_question']
     assert audit['status'] == 'applied_with_warnings'
     assert any('math_invariant' in issue for issue in result['review_issues'])
 
@@ -372,12 +393,12 @@ def test_invalid_classification_keeps_corrected_text_for_review():
     assert audit['status'] == 'applied_with_warnings'
 
 
-def test_stage2_answer_reconciliation_preserves_text():
+def test_source_answer_reconciliation_preserves_text():
     q = sample_question()
     before = (q['question'], q['solution'], copy.deepcopy(q['choices']))
-    refresh_missing_mc_answers_after_stage2([q])
+    refresh_missing_mc_answers_from_source([q])
     assert q['answer'] == 'A'
-    assert q['provenance']['answer_source'] == 'stage2_solution'
+    assert q['provenance']['answer_source'] == 'mineru_solution'
     assert (q['question'], q['solution'], q['choices']) == before
     assert 'answer_missing_or_conflicting' not in q['review_issues']
 
@@ -669,10 +690,10 @@ def test_truncated_solution_request_replans_only_that_slice(monkeypatch):
     def fake_call(prompt, schema, *args, **kwargs):
         if schema is module.CLASSIFICATION_SCHEMA:
             return {'topic': 'Hàm số mũ, logarit', 'cognitive_level': 'Vận dụng',
-                    }, '{}'
-        payload = json.loads(prompt.split('DỮ LIỆU ViT5:\n', 1)[1])
+                    'reason': 'Áp dụng quy tắc.'}, '{}'
+        payload = json.loads(prompt.split('DỮ LIỆU MinerU:\n', 1)[1])
         if 'corrected_chunk_solution' in schema['properties']:
-            core = payload['stage2_solution_chunk']
+            core = payload['mineru_solution_chunk']
             if len(core) > 300:
                 failed.append(kwargs['num_predict'])
                 raise ValueError('Correction generation truncated')
@@ -747,6 +768,53 @@ def test_monolithic_truncation_uses_split_requests(monkeypatch):
     assert result['solution'] == q['solution']
     assert audit['solution_chunks']
     assert len(seen) == 3
+
+
+def test_no_solution_truncation_recovers_with_stem_only(monkeypatch):
+    import Extraction_pipeline.qwen_corrector as module
+
+    q = sample_question()
+    q['solution'] = ''
+    seen = []
+
+    def fake_call(prompt, schema, *args, **kwargs):
+        seen.append((schema, kwargs['num_predict']))
+        if len(seen) == 1:
+            raise ValueError('Correction generation truncated')
+        if schema is module.CLASSIFICATION_SCHEMA:
+            return {'topic': 'Hình học không gian', 'required_skill': 'recall'}, '{}'
+        assert schema is module.SCHEMA_STEM_MULTIPLE_CHOICE
+        return {'corrected_question': q['question'], 'corrected_choices': q['choices'],
+                'needs_review': False, 'correction_notes': ''}, '{}'
+
+    monkeypatch.setattr(module, 'call_ollama', fake_call)
+    result, audit = correct_question(q, token_counter=lambda text: len(text.split()))
+    assert result['solution'] == ''
+    assert audit['status'] == 'accepted'
+    assert len(seen) == 3
+    assert seen[1][1] < 2048
+
+
+def test_no_solution_forced_split_uses_stem_request(monkeypatch):
+    import Extraction_pipeline.qwen_corrector as module
+
+    q = sample_question()
+    q['solution'] = ''
+    calls = []
+
+    def fake_call(prompt, schema, *args, **kwargs):
+        calls.append(schema)
+        if schema is module.CLASSIFICATION_SCHEMA:
+            return {'topic': 'Hình học không gian', 'required_skill': 'recall'}, '{}'
+        assert schema is module.SCHEMA_STEM_MULTIPLE_CHOICE
+        return {'corrected_question': q['question'], 'corrected_choices': q['choices'],
+                'needs_review': False, 'correction_notes': ''}, '{}'
+
+    monkeypatch.setattr(module, 'call_ollama', fake_call)
+    result, _ = correct_question(q, token_counter=lambda text: len(text.split()),
+                                 force_chunked=True)
+    assert result['solution'] == ''
+    assert calls == [module.SCHEMA_STEM_MULTIPLE_CHOICE, module.CLASSIFICATION_SCHEMA]
 
 
 def test_obvious_topic_conflict_is_flagged_without_relabeling():

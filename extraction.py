@@ -139,6 +139,35 @@ def inspect_pdf_pages(blocks, pdf, asset_root):
     return blank_pages, events
 
 
+def recover_omitted_text_pages(blocks, pdf, asset_root):
+    """Recover omitted text-layer pages without pretending MinerU read them.
+
+    Image-only pages still fail the normal coverage check. Recovered pages are
+    explicitly marked for source review and cannot pass the publication gate.
+    """
+    import pymupdf
+
+    covered = {source_page_index(block) for block in blocks
+               if is_meaningful_block(block, base_dir=asset_root)}
+    events = []
+    with pymupdf.open(str(pdf)) as doc:
+        for page_idx, page in enumerate(doc):
+            if page_idx in covered:
+                continue
+            native_text = page.get_text('text', sort=True).strip()
+            # A header or page number alone cannot recover mathematical content.
+            if len(native_text) < 100 or len(native_text.split()) < 15:
+                continue
+            blocks.append({
+                'type': 'text', 'page_idx': page_idx, 'text': native_text,
+                'raw_text': native_text, 'source_engine': 'pdf_text_fallback',
+                'needs_review_source_recovery': True,
+            })
+            events.append({'type': 'pdf_text_fallback', 'page': page_idx + 1,
+                           'chars': len(native_text)})
+    return events
+
+
 def stabilize_reading_order(blocks):
     """Sort blocks on each page to prevent inverted reading order artifacts from MinerU.
 
@@ -215,6 +244,7 @@ def load_extraction(folder, pdf):
         pdf_page_count = len(doc)
 
     audit = []
+    audit.extend(recover_omitted_text_pages(blocks, pdf, file.parent))
     blank_pages, coverage_audit = inspect_pdf_pages(blocks, pdf, file.parent)
     audit.extend(coverage_audit)
     blocks = stabilize_reading_order(blocks)
@@ -276,7 +306,8 @@ def load_extraction(folder, pdf):
             for key in (
                 'raw_text', 'native_text', 'enrichment_round',
                 'math_defragmented', 'needs_review_math_fragment',
-                'equation_recovered', 'recovery_reason'
+                'equation_recovered', 'recovery_reason',
+                'needs_review_source_recovery'
             ):
                 if key in block:
                     block_ir[key] = block[key]

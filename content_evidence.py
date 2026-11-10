@@ -1,6 +1,6 @@
 """Source-visible metadata evidence and cross-field consistency diagnostics."""
 import re
-from .vietnamese_corrector import fold_vietnamese
+from .text_protection import fold_vietnamese
 
 # Domain definitions apply to every document, not question IDs or answers.
 TOPIC_DEFINITIONS = {

@@ -1,7 +1,9 @@
 """Run one PDF or recursively process a dataset, with explicit quality gates."""
 import argparse
+import copy
 from collections import Counter
 from datetime import datetime, timezone
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -21,8 +23,8 @@ try:
     from Extraction_pipeline.latex_sanitizer import latex_issues, text_fields
     from Extraction_pipeline.pipeline_profiler import PipelineProfiler
     from Extraction_pipeline.pdf_option_recovery import recover_incomplete_choices
-    from Extraction_pipeline.qwen_corrector import correct_question, require_qwen_gpu, unload_qwen_model
-    from Extraction_pipeline.vietnamese_corrector import correct_questions_stage2, release_corrector
+    from Extraction_pipeline.qwen_corrector import DEFAULT_QWEN_MODEL, correct_question, require_qwen_gpu, unload_qwen_model
+    from Extraction_pipeline.source_fidelity import prepare_question_from_pdf
     from Extraction_pipeline.answer_resolver import resolve_multiple_choice
 except ImportError:
     from chunker import parse_document
@@ -30,8 +32,8 @@ except ImportError:
     from latex_sanitizer import latex_issues, text_fields
     from pipeline_profiler import PipelineProfiler
     from pdf_option_recovery import recover_incomplete_choices
-    from qwen_corrector import correct_question, require_qwen_gpu, unload_qwen_model
-    from vietnamese_corrector import correct_questions_stage2, release_corrector
+    from qwen_corrector import DEFAULT_QWEN_MODEL, correct_question, require_qwen_gpu, unload_qwen_model
+    from source_fidelity import prepare_question_from_pdf
     from answer_resolver import resolve_multiple_choice
 
 
@@ -51,21 +53,28 @@ COGNITIVE_LEVEL_MAP = {
 }
 
 
+def _native_question_pattern(number=None):
+    label = str(number) if number is not None else r'\d+'
+    return re.compile(
+        rf'(?im)(?:^\s*|[»•●▪]\s*|(?<=[^\w\s]))Câu\s+{label}\s*[.:)]\s*'
+    )
+
+
 def extract_native_question_excerpt(page_text, question_number):
     """Read prose evidence from the PDF text layer without replacing MinerU math."""
-    marker = re.compile(rf'(?im)^\s*Câu\s+{int(question_number)}\s*[.:]\s*')
+    marker = _native_question_pattern(int(question_number))
     match = marker.search(page_text or '')
     if not match:
         return ''
-    next_question = re.search(r'(?im)^\s*Câu\s+\d+\s*[.:]\s*', page_text[match.end():])
+    next_question = _native_question_pattern().search(page_text[match.end():])
     end = match.end() + next_question.start() if next_question else len(page_text)
     return page_text[match.start():end].strip()[:2500]
 
 
 def extract_native_question_across_pages(page_texts, start_index, question_number, max_pages=4):
     """Follow a question into page-leading continuation text, stopping at the next question."""
-    marker = re.compile(rf'(?im)^\s*Câu\s+{int(question_number)}\s*[.:]\s*')
-    question = re.compile(r'(?im)^\s*Câu\s+\d+\s*[.:]\s*')
+    marker = _native_question_pattern(int(question_number))
+    question = _native_question_pattern()
     first = page_texts[start_index]
     match = marker.search(first)
     if not match:
@@ -106,7 +115,7 @@ def attach_pdf_prose_evidence(questions, pdf, output_dir=None):
                     if not isinstance(page, int) or not 1 <= page <= len(document):
                         continue
                     excerpt = extract_native_question_across_pages(
-                        page_texts, page - 1, question.get('question_number', 0))
+                        page_texts, page - 1, question.get('source_question_number', question.get('question_number', 0)))
                     if not excerpt:
                         continue
                     if role == 'solution':
@@ -133,8 +142,9 @@ def stage1_structure_errors(document_issues, questions=None):
     """Stop before expensive models when question coverage is incomplete."""
     critical = (
         'unparsed_question_marker:', 'question_number_gaps:',
-        'part_heading_without_questions:', 'orphan_solution:',
-        'missing_solution_section', 'no_questions_detected',
+        'questions_missing_from_declared_range:',
+        'part_heading_without_questions:',
+        'no_questions_detected',
     )
     errors = [issue for issue in document_issues if issue.startswith(critical)]
     if questions is not None:
@@ -144,6 +154,20 @@ def stage1_structure_errors(document_issues, questions=None):
             if actual != list(range(1, expected + 1)):
                 errors.append(f'question_coverage:part{part}:expected1-{expected}:actual{actual}')
     return errors
+
+
+def apply_publication_gate(quality, questions, document_issues, source_review_complete):
+    """Keep candidate generation separate from source-reviewed publication."""
+    quality['source_review_complete'] = bool(source_review_complete)
+    quality['automated_gate_passed'] = bool(
+        questions and not document_issues
+        and quality.get('questions_needing_review', 0) == 0
+        and quality.get('latex_fields_with_issues', 0) == 0
+    )
+    quality['publication_ready'] = bool(
+        quality['automated_gate_passed'] and quality['source_review_complete']
+    )
+    return quality
 
 
 def get_relative_source_path(pdf_path) -> str:
@@ -163,57 +187,27 @@ def get_relative_source_path(pdf_path) -> str:
     except ValueError:
         pass
 
-    parts = list(p.parts)
-    if 'Data' in parts:
-        idx = parts.index('Data')
-        return '/'.join(parts[idx:])
-
     return p.name
 
 
+@lru_cache(maxsize=512)
+def _content_document_id(path, size, mtime_ns):
+    return f"doc_{sha256(path)}"
+
+
 def get_document_id(pdf_path) -> str:
-    """Generate deterministic, collision-free document ID across the entire corpus of 288+ PDFs."""
+    """Generate a stable document ID from PDF bytes, independent of its location."""
     if not pdf_path:
         raise ValueError('Source PDF path is required')
     p = Path(pdf_path)
-    parts = list(p.parts)
-    if 'Data' in parts:
-        rel_parts = parts[parts.index('Data') + 1:]
-    else:
-        rel_parts = parts
-
-    stem = p.stem
-    year_match = re.search(r'\b(202[4-9])\b', str(p))
-    year = year_match.group(1) if year_match else "2026"
-
-    # Official Test Paper (e.g. TestCode_101 -> {year}_0101)
-    if 'OfficialTest' in str(p) or re.search(r'TestCode_(\d+)', stem, re.IGNORECASE):
-        m = re.search(r'TestCode_(\d+)', stem, re.IGNORECASE)
-        if m:
-            code_num = int(m.group(1))
-            return f"{year}_{code_num:04d}"
-
-    # General Mock Tests:
-    source_tag = "doc"
-    for part in rel_parts[:-1]:
-        if part not in [year, 'MockTestPaper2025', 'MockTestPaper2026', 'OfficialTestPaper2026', 'OfficialTestPaer2025']:
-            source_tag = part.lower().replace('-', '_').replace(' ', '_')
-            break
-
-    # Relative path hash for 100% collision-free guarantee across the corpus
-    rel_str = "/".join(rel_parts)
-    path_hash = hashlib.sha256(rel_str.encode('utf-8')).hexdigest()[:6]
-
-    clean_stem = re.sub(r'[^a-zA-Z0-9]+', '_', stem).strip('_').lower()
-    slug = clean_stem[:20].strip('_')
-    if not slug:
-        slug = "exam"
-
-    return f"{year}_{source_tag}_{slug}_{path_hash}"
+    if not p.is_file():
+        raise ValueError(f'Source PDF does not exist: {p}')
+    stat = p.stat()
+    return _content_document_id(str(p.resolve()), stat.st_size, stat.st_mtime_ns)
 
 
 def make_global_id(pdf_path, part, question_number):
-    """Generate stable global question id across entire corpus: e.g. '2026_0101_p1_q01'."""
+    """Generate stable question ID from the source PDF and parsed question position."""
     doc_id = get_document_id(pdf_path)
     return f"{doc_id}_p{part}_q{question_number:02d}"
 
@@ -235,6 +229,7 @@ def serialize_candidate(q, pdf_path=None):
         'local_id': q.get('id', ''),
         'part': q.get('part', 1),
         'question_number': q.get('question_number', 1),
+        'source_question_number': q.get('source_question_number', q.get('question_number', 1)),
         'type': q.get('type', 'multiple_choice'),
         'status': q.get('status', 'automated_checks_passed'),
         'question': q.get('question', ''),
@@ -292,7 +287,7 @@ def serialize_final(q, pdf_path=None, directory=None):
     """Serialize question strictly adhering to the 9-field final publication contract.
 
     Fields:
-      1. id: global unique string (e.g. '2026_0101_p1_q01')
+      1. id: content-derived string (e.g. 'doc_<sha256>_p1_q01')
       2. type: 'multiple_choice' | 'true_false' | 'short_answer'
       3. question: string
       4. options: array of formatted options
@@ -359,8 +354,108 @@ def serialize_final(q, pdf_path=None, directory=None):
     }
 
 
-def refresh_missing_mc_answers_after_stage2(questions):
-    """Read explicit answers in ViT5 text without changing any corrected text field."""
+def separate_source_images(output, questions):
+    """Keep each distinct figure used by a question or solution once in images."""
+    output = Path(output)
+    images_dir = output / 'images'
+    if not images_dir.is_dir():
+        return
+    image_pattern = re.compile(r'!\[[^\]]*\]\(([^)]+)\)')
+    option_crop = re.compile(r'images/option_p\d+_q\d+_[A-D]\.png$')
+    for q in questions:
+        # Recovery crops encode option text; they are support artifacts, not
+        # illustrations present as images in the original question.
+        q['choices'] = {
+            key: image_pattern.sub(
+                lambda m: m.group().replace(m.group(1), 'rawimg/' + m.group(1)[7:])
+                if option_crop.fullmatch(m.group(1)) else m.group(), value)
+            for key, value in q.get('choices', {}).items()
+        }
+        question_fields = [q.get('question', '')]
+        question_fields.extend(q.get('choices', {}).values())
+        question_fields.extend(s.get('text', '') for s in q.get('statements', []))
+        q['question_images'] = list(dict.fromkeys(
+            name for field in question_fields for name in image_pattern.findall(field)
+            if name.startswith('images/')))
+        q['solution_images'] = list(dict.fromkeys(
+            name for name in image_pattern.findall(q.get('solution', ''))
+            if name.startswith('images/')))
+    selected = {
+        name for q in questions
+        for name in q.get('question_images', []) + q.get('solution_images', [])
+    }
+    for name in selected:
+        path = (output / name).resolve()
+        if not path.is_relative_to(images_dir.resolve()) or not path.is_file():
+            raise ValueError(f'Question image missing or unsafe: {name}')
+
+    # Same bytes may be emitted under different MinerU filenames or reused by
+    # multiple questions. Keep the first stable path and update every reference.
+    digest_to_name = {}
+    aliases = {}
+    for name in sorted(selected):
+        digest = sha256(output / name)
+        aliases[name] = digest_to_name.setdefault(digest, name)
+    if any(name != canonical for name, canonical in aliases.items()):
+        def canonicalize(value):
+            return image_pattern.sub(
+                lambda m: m.group().replace(m.group(1), aliases.get(m.group(1), m.group(1))),
+                value)
+
+        for q in questions:
+            q['question'] = canonicalize(q.get('question', ''))
+            q['solution'] = canonicalize(q.get('solution', ''))
+            q['choices'] = {key: canonicalize(value) for key, value in q.get('choices', {}).items()}
+            for statement in q.get('statements', []):
+                statement['text'] = canonicalize(statement.get('text', ''))
+            q['question_images'] = list(dict.fromkeys(aliases[name] for name in q['question_images']))
+            q['solution_images'] = list(dict.fromkeys(aliases[name] for name in q['solution_images']))
+        selected = set(digest_to_name.values())
+
+    raw_dir = output / 'rawimg'
+    for source in images_dir.rglob('*'):
+        if not source.is_file():
+            continue
+        relative = source.relative_to(images_dir)
+        raw_copy = raw_dir / relative
+        raw_copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, raw_copy)
+        if source.relative_to(output).as_posix() not in selected:
+            source.unlink()
+
+    # The replacement has the same length, preserving span offsets in source.md.
+    source_path = output / 'source.md'
+    if source_path.is_file():
+        source_path.write_text(source_path.read_text(encoding='utf-8').replace('](images/', '](rawimg/'), encoding='utf-8')
+    blocks_path = output / 'blocks.json'
+    if blocks_path.is_file():
+        blocks = json.loads(blocks_path.read_text(encoding='utf-8'))
+        for block in blocks:
+            if isinstance(block.get('asset'), str) and block['asset'].startswith('images/'):
+                block['asset'] = 'rawimg/' + block['asset'][7:]
+            if isinstance(block.get('text'), str):
+                block['text'] = block['text'].replace('](images/', '](rawimg/')
+        blocks_path.write_text(json.dumps(blocks, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def prepare_mineru_questions_for_qwen(questions):
+    """Freeze MinerU output and attach source evidence before Qwen edits it."""
+    for q in questions:
+        q.setdefault('snapshots', {})['stage1_mineru'] = {
+            'question': q.get('question', ''),
+            'choices': copy.deepcopy(q.get('choices', {})),
+            'statements': copy.deepcopy(q.get('statements', [])),
+            'solution': q.get('solution', '') or '',
+            'raw_blocks': copy.deepcopy(q.get('provenance', {}).get('block_ids', {})),
+            'spans': copy.deepcopy(q.get('provenance', {}).get('spans', [])),
+        }
+        q.setdefault('diffs', {})
+        prepare_question_from_pdf(q)
+    return questions
+
+
+def refresh_missing_mc_answers_from_source(questions):
+    """Read explicit source answers without changing the question text."""
     for q in questions:
         if q.get('type') != 'multiple_choice' or q.get('answer') is not None:
             continue
@@ -371,7 +466,7 @@ def refresh_missing_mc_answers_after_stage2(questions):
             q.get('solution', ''), answer_tables, q.get('choices'),
             pages=provenance.get('pages', {}).get('solution'),
             block_ids=provenance.get('block_ids', {}).get('solution'))
-        selected_source = 'stage2_solution'
+        selected_source = 'mineru_solution'
         if result['answer'] is None and provenance.get('native_solution_reference'):
             native_result = resolve_multiple_choice(
                 provenance['native_solution_reference'], answer_tables, q.get('choices'),
@@ -665,14 +760,13 @@ def validate_candidate_acceptance(pdf_path, candidate_path, questions, review_me
     return True, None
 
 
-def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru_exe=None, mineru_tier=None, model='qwen2.5:3b-instruct-q5_K_M', base_url='http://127.0.0.1:11434', source_review_complete=False, reviewer=None, review_metadata=None, candidate_file=None, profile=False, vi_model='bmd1905/vietnamese-correction-v2', vi_device='auto', vi_batch_size=8, llm_concurrency=1):
+def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru_exe=None, mineru_tier=None, model=DEFAULT_QWEN_MODEL, base_url='http://127.0.0.1:11434', source_review_complete=False, reviewer=None, review_metadata=None, candidate_file=None, profile=False, llm_concurrency=1):
     pdf = Path(pdf_path).resolve()
     if not pdf.is_file() or pdf.suffix.lower() != '.pdf':
         raise ValueError('Input must be a PDF file')
     if isinstance(review_metadata, dict) and review_metadata.get('question_reviews'):
         raise ValueError('Question edits require a separately frozen candidate; this command does not mutate stage snapshots')
     correction_run = not candidate_file
-    stage2_audit = None
 
     source_review_complete, review_audit = validate_review_approval(
         pdf, source_review_complete, reviewer, review_metadata
@@ -732,6 +826,9 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
             source_dir = src_cand_dir / 'images'
             if source_dir.is_dir() and not (output / 'images').exists():
                 shutil.copytree(source_dir, output / 'images')
+            raw_dir = src_cand_dir / 'rawimg'
+            if raw_dir.is_dir() and not (output / 'rawimg').exists():
+                shutil.copytree(raw_dir, output / 'rawimg')
             for sidecar_name in ['blocks.json', 'spans.json', 'source.md', 'extraction_audit.json']:
                 source_file = src_cand_dir / sidecar_name
                 if source_file.is_file() and not (output / sidecar_name).exists():
@@ -760,7 +857,6 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
         profiler.end_stage('stage_cache_and_ir')
         profiler.skip_stage('stage_extraction', 'candidate_file_provided')
         profiler.skip_stage('stage_parse_and_chunk', 'candidate_file_provided')
-        profiler.skip_stage('stage_vietnamese_correction', 'candidate_file_provided')
         profiler.skip_stage('stage_qwen_correction', 'candidate_file_provided')
         profiler.set_question_count(len(questions))
     else:
@@ -782,6 +878,10 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
 
         profiler.start_stage('stage_parse_and_chunk')
         questions, document_issues = parse_document(text, spans, blocks=blocks, pdf_path=pdf)
+        document_issues.extend(
+            f"pdf_text_fallback:page{event['page']}"
+            for event in source_audit if event.get('type') == 'pdf_text_fallback'
+        )
         attach_pdf_prose_evidence(questions, pdf, output)
         profiler.end_stage('stage_parse_and_chunk')
         if not questions:
@@ -807,25 +907,12 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
             selected = list(dict.fromkeys(ids.get('exam', []) + ids.get('solution', [])))
             q.setdefault('provenance', {})['spans'] = [block_offsets[bid] for bid in selected if bid in block_offsets]
 
-        profiler.start_stage('stage_vietnamese_correction')
-        print('Running Stage 2: Vietnamese correction...', flush=True)
-        try:
-            questions, stage2_audit = correct_questions_stage2(
-                questions, model_name=vi_model, device=vi_device,
-                batch_size=vi_batch_size, profiler=profiler)
-        finally:
-            release_corrector()
-        profiler.end_stage('stage_vietnamese_correction')
-        if stage2_audit.get('status') != 'completed' or any(
-                q.get('snapshots', {}).get('stage2_vietnamese', {}).get('status') != 'applied'
-                for q in questions):
-            raise RuntimeError('Stage 2 incomplete; Qwen was not started')
-
-        refresh_missing_mc_answers_after_stage2(questions)
+        prepare_mineru_questions_for_qwen(questions)
+        refresh_missing_mc_answers_from_source(questions)
 
         audit_records = []
         profiler.start_stage('stage_qwen_correction')
-        print('Running Stage 3: Qwen correction and classification...', flush=True)
+        print('Running Stage 2: Qwen correction and classification...', flush=True)
         try:
             qwen_device = require_qwen_gpu(base_url, model, preload=True)
             if llm_concurrency > 1 and len(questions) > 1:
@@ -843,7 +930,7 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
                             limits=worker_limits,
                             profiler=profiler)
                     except Exception as exc:
-                        raise RuntimeError(f'Stage 3 {q_item["id"]}: {exc}') from exc
+                        raise RuntimeError(f'Stage 2 {q_item["id"]}: {exc}') from exc
                     return idx, corr_q, rec
 
                 with ThreadPoolExecutor(max_workers=llm_concurrency) as executor:
@@ -862,14 +949,14 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
                             source_blocks=blocks, source_audit=source_audit,
                             profiler=profiler)
                     except Exception as exc:
-                        raise RuntimeError(f'Stage 3 {q["id"]}: {exc}') from exc
+                        raise RuntimeError(f'Stage 2 {q["id"]}: {exc}') from exc
                     questions[index] = corrected
                     audit_records.append(record)
                     print(f'  [Corrected {index + 1}/{len(questions)}] {corrected["id"]}: {record["status"]}', flush=True)
             profiler.end_stage('stage_qwen_correction')
-            if any(q.get('snapshots', {}).get('stage3_qwen', {}).get('status') != 'applied'
+            if any(q.get('snapshots', {}).get('stage2_qwen', {}).get('status') != 'applied'
                    for q in questions):
-                raise RuntimeError('Stage 3 incomplete')
+                raise RuntimeError('Stage 2 incomplete')
             qwen_device = require_qwen_gpu(base_url, model)
         finally:
             stage_failed = sys.exc_info()[0] is not None
@@ -879,8 +966,12 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
                 if not stage_failed:
                     raise
 
+    separate_source_images(output, questions)
     profiler.start_stage('stage_quality_check')
-    quality = validate(questions, document_issues, output)
+    quality = apply_publication_gate(
+        validate(questions, document_issues, output),
+        questions, document_issues, source_review_complete,
+    )
     profiler.end_stage('stage_quality_check')
 
     # Internal full representation for validation
@@ -893,25 +984,12 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
             'total_questions': len(questions),
             'extraction_mode': mode,
             'mineru_tier': effective_mineru_tier(mode, mineru_tier) if correction_run else None,
-            'answer_policy': 'solution_first_v1',
+            'answer_policy': 'solution_then_unique_table_v2',
             'style_reference': 'https://arxiv.org/pdf/2305.12199#page=6',
             'quality': quality
         },
         'questions': questions
     }
-
-    quality['automated_gate_passed'] = bool(
-        len(questions) > 0 and
-        not (
-            document_issues or quality.get('questions_needing_review', 0)
-        )
-    )
-    quality['publication_ready'] = bool(
-        len(questions) > 0 and
-        quality['automated_gate_passed'] and
-        quality.get('latex_fields_with_issues', 0) == 0 and
-        quality.get('source_review_complete', False)
-    )
 
     # Persist internal IR state with completed quality review to pipeline/work/<source-hash>
     try:
@@ -922,7 +1000,7 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
         sys.stderr.write(f"Warning: Failed to persist internal IR state: {state_err}\n")
 
     profiler.start_stage('stage_manifest_and_gate')
-    if audit_records or stage2_audit:
+    if audit_records:
         audit_summary = {
             'metadata': {
                 'source_file': str(pdf),
@@ -944,8 +1022,7 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
                     'status': 'completed',
                     'total_questions': len(questions)
                 },
-                'stage_2_vietnamese': stage2_audit,
-                'stage_3_qwen': {
+                'stage_2_qwen': {
                     'model': model,
                     'endpoint': base_url,
                     'gpu_required': not candidate_file,
@@ -1080,8 +1157,7 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
             'corrected_by_qwen': q.get('provenance', {}).get('corrected_by_qwen', False),
             'rejected_reasons': q.get('provenance', {}).get('rejected_reasons', []),
             'stage1_sha256': canonical_snapshot_hash(q.get('snapshots', {}).get('stage1_mineru')),
-            'stage2_sha256': canonical_snapshot_hash(q.get('snapshots', {}).get('stage2_vietnamese')),
-            'stage3_sha256': canonical_snapshot_hash(q.get('snapshots', {}).get('stage3_qwen')),
+            'stage2_sha256': canonical_snapshot_hash(q.get('snapshots', {}).get('stage2_qwen')),
             'review_issues': q.get('review_issues', []),
             'review_audit': review_audit
         }
@@ -1104,14 +1180,11 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
     }
     (output / 'candidate_questions.json').write_text(json.dumps(cand_export, ensure_ascii=False, indent=2), encoding='utf-8')
 
-    # Xuat truc tiep toan bo cau hoi sang file cuoi cung questions.json ma khong can human duyet
-    accepted_questions = questions
-    final_questions = [serialize_final(q, pdf, output) for q in accepted_questions]
-    is_gate_passed = bool(len(final_questions) == len(questions) and len(questions) > 0)
-
-    quality['source_review_complete'] = True
-    quality['automated_gate_passed'] = True
-    quality['publication_ready'] = is_gate_passed
+    is_gate_passed = quality['publication_ready']
+    # A successful extraction must leave a usable 9-field export. The
+    # publication gate remains separate and is recorded in the sidecars.
+    final_questions = [serialize_final(q, pdf, output) for q in questions]
+    accepted_questions = questions if is_gate_passed else []
 
     profiler.start_stage('stage_manifest_and_gate')
     try:
@@ -1127,12 +1200,13 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
             'source.md', 'blocks.json', 'spans.json', 'extraction_audit.json',
             'audit.json'
         ]
-        asset_root = output / 'images'
-        if asset_root.is_dir():
-            artifact_names.extend(
-                path.relative_to(output).as_posix()
-                for path in sorted(asset_root.rglob('*')) if path.is_file()
-            )
+        for asset_dir in ('images', 'rawimg'):
+            asset_root = output / asset_dir
+            if asset_root.is_dir():
+                artifact_names.extend(
+                    path.relative_to(output).as_posix()
+                    for path in sorted(asset_root.rglob('*')) if path.is_file()
+                )
         artifact_hashes = {
             name: sha256(output / name)
             for name in artifact_names if (output / name).is_file()
@@ -1142,8 +1216,11 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
             'run_id': datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S'),
             'created_at': datetime.now(timezone.utc).isoformat(),
             'source_file': source_rel,
+            # External inputs (for example /kaggle/input) cannot be resolved
+            # from the project-relative display name alone.
+            **({'source_path': str(pdf)} if not pdf.is_relative_to(workspace) else {}),
             'source_sha256': sha256(pdf),
-            'pipeline_version': '3.0.0-vnhsge',
+            'pipeline_version': '4.0.0-mineru-qwen',
             'mineru_mode': mode,
             'mineru_tier': effective_mineru_tier(mode, mineru_tier) if correction_run else None,
             'model': model if not candidate_file else None,
@@ -1153,11 +1230,13 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
             'execution_status': 'completed',
             'quality_gate_passed': is_gate_passed,
             'publication_ready': is_gate_passed,
-            'source_review_complete': True,
+            'source_review_complete': quality['source_review_complete'],
             'review_status': 'clean' if (quality.get('questions_needing_review', 0) == 0 and not document_issues) else 'needs_review',
             'review_metadata': review_audit,
             'total_questions': len(questions),
             'accepted_questions': len(accepted_questions),
+            'exported_questions': len(final_questions),
+            'draft_export': not is_gate_passed,
             'questions_needing_review': quality.get('questions_needing_review', 0),
             'candidate_questions_file': 'candidate_questions.json',
             'final_questions_file': 'questions.json',
@@ -1183,7 +1262,7 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
             'created_at': datetime.now(timezone.utc).isoformat(),
             'source_file': source_rel,
             'source_sha256': sha256(pdf),
-            'pipeline_version': '3.0.0-vnhsge',
+            'pipeline_version': '4.0.0-mineru-qwen',
             'status': 'incomplete',
             'execution_status': 'failed',
             'quality_gate_passed': False,
@@ -1208,7 +1287,6 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
         profile_path = output / 'profile.json'
         profile_data = json.loads(profile_path.read_text(encoding='utf-8'))
         profile_data['metadata']['qwen_device_evidence'] = qwen_device
-        profile_data['metadata']['vi_device_evidence'] = stage2_audit
         profile_data['metadata']['mineru_tier'] = effective_mineru_tier(mode, mineru_tier)
         write_json_atomic(profile_path, profile_data)
 
@@ -1231,14 +1309,9 @@ def main():
     parser.add_argument('--mineru-exe')
     parser.add_argument('--mineru-tier', choices=['flash', 'basic', 'standard', 'advanced'],
                         help='MinerU 4 quality tier')
-    parser.add_argument('--vi-model', default='bmd1905/vietnamese-correction-v2',
-                        help='HuggingFace checkpoint or local path for Stage 2 Vietnamese tone & OCR corrector')
-    parser.add_argument('--model', default='qwen2.5:3b-instruct-q5_K_M')
+    parser.add_argument('--model', default=DEFAULT_QWEN_MODEL)
     parser.add_argument('--qwen-model', dest='model', help='Qwen model (alias of --model)')
     parser.add_argument('--qwen-endpoint', dest='ollama_url', help='Qwen Ollama endpoint (alias of --ollama-url)')
-    parser.add_argument('--vi-device', choices=['auto', 'cpu', 'cuda'], default='auto',
-                        help='ViT5 device (default: auto)')
-    parser.add_argument('--vi-batch-size', type=int, default=8)
     parser.add_argument('--llm-concurrency', type=int, default=1, help='Number of concurrent workers for Qwen inference (default: 1; increase only after benchmarking available VRAM)')
     parser.add_argument('--ollama-url', default='http://127.0.0.1:11434')
     parser.add_argument('--strict', action='store_true', help='Nonzero exit when review issues exist or document not publication ready')
@@ -1249,11 +1322,9 @@ def main():
                         help='JSON approval package metadata for a frozen candidate snapshot')
     parser.add_argument('--profile', action='store_true', help='Generate non-invasive stage and model execution profile sidecar')
     args = parser.parse_args()
-    if args.vi_batch_size < 1:
-        parser.error('--vi-batch-size must be positive')
     if args.llm_concurrency < 1:
         parser.error('--llm-concurrency must be positive')
-    args.model = args.model or 'qwen2.5:3b-instruct-q5_K_M'
+    args.model = args.model or DEFAULT_QWEN_MODEL
     args.ollama_url = args.ollama_url or 'http://127.0.0.1:11434'
 
     review_metadata = None
@@ -1285,9 +1356,6 @@ def main():
                 review_metadata=review_metadata,
                 candidate_file=args.candidate_file,
                 profile=args.profile,
-                vi_model=args.vi_model,
-                vi_device=args.vi_device,
-                vi_batch_size=args.vi_batch_size,
                 llm_concurrency=args.llm_concurrency,
             )
             results.append(data['quality'])

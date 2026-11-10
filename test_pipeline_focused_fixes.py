@@ -2,10 +2,7 @@
 
 from Extraction_pipeline.answer_resolver import extract_mc_from_solution, extract_short_from_solution
 from Extraction_pipeline.qwen_corrector import suspicious_prose_substitution
-from Extraction_pipeline.vietnamese_corrector import (
-    align_and_inject_words, mask_math_and_decorations,
-    unmask_math_and_decorations,
-)
+from Extraction_pipeline.text_protection import mask_math_and_decorations, unmask_math_and_decorations
 
 
 def test_spaced_digits_in_final_equation():
@@ -40,15 +37,6 @@ def test_bare_geometry_symbols_are_protected():
 def test_ocr_damaged_choose_label_still_counts_as_explicit_answer():
     answer, _, status = extract_mc_from_solution('Ta tính được 4. Chn đáp án A')
     assert (answer, status) == ('A', 'found')
-
-
-def test_vit5_cannot_swap_distant_content_words():
-    valid, applied, _ = align_and_inject_words(
-        'Diện tích cao su gấp đôi hồ tiêu.',
-        'Diện tích cao su gấp đôi cà phê.'
-    )
-    assert valid
-    assert applied == 'Diện tích cao su gấp đôi hồ tiêu.'
 
 
 def test_qwen_semantic_warning_detects_changed_entity():

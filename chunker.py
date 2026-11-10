@@ -9,11 +9,15 @@ from .latex_sanitizer import MATH, BLOOM_MAP, normalize_question
 from .answer_resolver import resolve_multiple_choice, resolve_true_false, resolve_short_answer
 
 PART = re.compile(
-    r'(?im)^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:'
+    r'(?im)^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:(?:I{1,3}|[123])\s+)?(?:'
     r'PH[ẦÀẨẢÃẠÂNÂA\s]{1,3}\s+(III|II|I|[123])\b|'
     r'([A-C])\.\s*Câu\s+hỏi\s*[-–—]\s*Trả\s+lời\s+(?:trắc\s+nghiệm|đúng/sai|ngắn)|'
     r'Phần\s+thứ\s+(nhất|hai|ba)'
     r')\b[^\n]*'
+)
+INLINE_PART = re.compile(
+    r'(?i)PHẦN\s+(III|II|I|[123])\b[.:]?\s*'
+    r'(?:(?:\([^\n)]*\)\s*)?(?:Câu\s+)?trắc\s+nghiệm|Thí\s+sinh)[^\n]*'
 )
 QUESTION = re.compile(r'(?m)(?<!\w)(C[âaÂA]u|c[âaÂA]u)\s+(\d+)[ \t]*(?:\((NB|TH|VD|VDC)\)|\(\d+-\d+\))?[ \t]*([:.)]?)(?:[ \t]*\(ID\s*:[^)]+\))?')
 SOLUTION = re.compile(
@@ -240,6 +244,105 @@ def table_answers(text, part):
                                         out.setdefault(q_num, []).append({stmt_key: val})
 
     return out
+
+
+ANSWER_KEY_HEADING = re.compile(
+    r'(?im)^[ \t]*(?:#{1,6}\s*)?(?:\*\*)?'
+    r'(?:BẢNG\s+ĐÁP\s+ÁN[^\n]*|ĐÁP\s+ÁN(?:\s+THAM\s+KHẢO)?)'
+    r'\s*(?:\*\*)?[ \t]*$'
+)
+
+
+def appendix_answers(text):
+    """Read an answer-only appendix without treating its 'Câu' labels as exam questions.
+
+    Return the offset and answers. Multiple exam codes are accepted only when
+    the code printed on the exam uniquely identifies one key block.
+    """
+    heading = ANSWER_KEY_HEADING.search(text)
+    if not heading:
+        return None, {}
+    appendix = text[heading.end():]
+    if re.search(r'(?i)\b(?:lời\s+giải|giải\s+chi\s+tiết|hướng\s+dẫn\s+giải)\b',
+                 heading.group() + appendix):
+        return None, {}
+    exam_prefix = text[:heading.start()]
+    code_match = re.search(r'(?i)\bmã\s*đề\s*[:.]?\s*(\d{2,4})\b', exam_prefix)
+    code_sections = list(re.finditer(r'(?im)^\s*mã\s*đề\s*[:.]?\s*(\d{2,4})\b[^\n]*$', appendix))
+    codes = {m.group(1) for m in code_sections}
+    if len(codes) > 1:
+        if not code_match or code_match.group(1) not in codes:
+            return heading.start(), {}
+        selected = next(m for m in code_sections if m.group(1) == code_match.group(1))
+        next_code = next((m for m in code_sections if m.start() > selected.start()), None)
+        appendix = appendix[selected.end():next_code.start() if next_code else None]
+    elif code_match and codes and code_match.group(1) not in codes:
+        return heading.start(), {}
+
+    # MinerU may emit HTML tables, Markdown tables, or one PDF cell per line.
+    appendix = re.sub(r'<table\b.*?</table>',
+                      lambda m: '\n' + '\n'.join(
+                          '\n'.join(cell for cell in row)
+                          for row in table_rows(m.group())) + '\n',
+                      appendix, flags=re.I | re.S)
+    cells = []
+    for line in appendix.splitlines():
+        if line.strip().startswith('|') and line.strip().endswith('|'):
+            cells.extend(cell.strip() for cell in line.strip().strip('|').split('|'))
+        else:
+            cells.append(line.strip())
+    cells = [unescape(c) for c in cells if c and not re.fullmatch(r'[:|\-\s]+', c)]
+    sections = {}
+    part = None
+    for cell in cells:
+        match = re.match(r'(?i)^phần\s*(III|II|I|[123])\b', cell)
+        if match:
+            part = {'I': 1, 'II': 2, 'III': 3, '1': 1, '2': 2, '3': 3}[match.group(1).upper()]
+            sections.setdefault(part, [])
+        elif part:
+            sections[part].append(cell)
+    answers = {}
+    for part, lines in sections.items():
+        i = 0
+        while i < len(lines):
+            if re.fullmatch(r'(?i)câu', lines[i]):
+                i += 1
+                nums = []
+                while i < len(lines) and (m := re.fullmatch(r'(?i)(?:câu\s*)?(\d{1,2})', lines[i])):
+                    nums.append(int(m.group(1))); i += 1
+                if i < len(lines) and re.fullmatch(r'(?i)(?:đáp\s*án|kết\s*quả)', lines[i]) and nums:
+                    i += 1
+                    if part == 2:
+                        pairs = []
+                        while i + 1 < len(lines):
+                            label = re.fullmatch(r'(?i)([a-d])[).]?', lines[i])
+                            value = re.fullmatch(r'(?i)(?:đúng|sai|đ|s|d)', lines[i + 1])
+                            if not label or not value:
+                                break
+                            pairs.append((label.group(1).lower(), lines[i + 1]))
+                            i += 2
+                        if len(pairs) == 4 * len(nums):
+                            row_major = [key for key, _ in pairs] == [
+                                key for key in 'abcd' for _ in nums]
+                            grouped = {n: {} for n in nums}
+                            for j, (key, value) in enumerate(pairs):
+                                n = nums[j % len(nums)] if row_major else nums[j // 4]
+                                grouped[n][key] = value
+                            for n, values in grouped.items():
+                                if set(values) == set('abcd'):
+                                    answers.setdefault((part, n), []).append(values)
+                    else:
+                        for n in nums:
+                            if i >= len(lines): break
+                            value = lines[i]
+                            valid = (re.fullmatch(r'[A-D]', value, re.I) if part == 1 else
+                                     re.fullmatch(r'[-+]?\d+(?:[,.]\d+)?(?:\s*/\s*\d+)?', value))
+                            if not valid: break
+                            answers.setdefault((part, n), []).append(value)
+                            i += 1
+                    continue
+            i += 1
+    return heading.start(), answers
 
 
 def parse_part_id(match):
@@ -530,7 +633,16 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
     page_spans = page_spans or []
     blocks = blocks or []
     text = clean_footer_and_page_noise(text)
-    events = [(m.start(), 'part', m) for m in PART.finditer(text)]
+    appendix_start, appendix_table = appendix_answers(text)
+    if appendix_start is not None:
+        # Preserve offsets so page/block evidence still refers to the source.
+        text = text[:appendix_start] + re.sub(r'[^\n]', ' ', text[appendix_start:])
+    part_matches = list(PART.finditer(text))
+    # Text layers can attach a heading to the final word of a page footer.
+    # Require section wording after it to avoid treating prose as a heading.
+    part_matches.extend(m for m in INLINE_PART.finditer(text)
+                        if not any(a.start() <= m.start() < a.end() for a in part_matches))
+    events = [(m.start(), 'part', m) for m in part_matches]
     events += [(m.start(), 'solution', m) for m in SOLUTION.finditer(text)]
 
     vis = visible(text)
@@ -554,6 +666,16 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
         is_line_start = bool(re.fullmatch(
             r'\s*(?:#{1,6}\s*)?(?:\*\*)?(?:[»•●▪◦]\s*)?',
             prefix_line))
+        is_after_bullet = bool(re.search(r'[»•●▪◦]\s*$', prefix_line))
+        is_after_terminal = bool(re.search(r'[?!]\s*$', prefix_line))
+        # PDF text order often glues a formula glyph directly to the next
+        # question label. A separated label inside prose remains ambiguous.
+        is_glued_to_previous = bool(prefix_line and not prefix_line[-1].isspace())
+        math_tail = prefix_line.rstrip()
+        is_after_formula = bool(
+            math_tail and re.search(r'(?:\d|[=+\-*/∫√π()\[\]{}])$', math_tail)
+            and len(re.findall(r'\b[a-zA-ZÀ-ỹ]{3,}\b', math_tail)) <= 2
+        )
         is_after_part_heading = bool(PART.match(prefix_line))
         is_after_end_symbol = bool(re.search(r'[□■]\s*$', prefix_line))
         # MinerU sometimes joins the next question to the final sentence of
@@ -571,12 +693,16 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
 
         prefix_context = text[max(0, start-60):start]
         is_instruction = bool(re.search(r'(?i)\b(?:t[ừùu]|đ[ếêe]n|đn|t[ớơo]i)\s*(?:[*_]*\s*c[âaÂA]u\s+\d+\s*[*_]*\s*(?:đ[ếêe]n|đn|t[ớơo]i))?\s*[*_]*\s*$', prefix_context))
+        is_instruction = is_instruction or bool(re.match(
+            r'(?i)\s*(?:mỗi\s+câu|thí\s+sinh|trong\s+mỗi\s+ý)\b',
+            text[m.end():m.end() + 40]
+        ))
 
         if is_instruction:
             continue
         if word[0].islower() and not is_line_start:
             continue
-        if not is_line_start and not is_after_part_heading and sep != ':' and not m.group(3):
+        if not is_line_start and not is_after_bullet and not is_after_terminal and not is_glued_to_previous and not is_after_formula and not is_after_part_heading and sep != ':' and not m.group(3):
             if not is_after_end_symbol and not inline_next_question:
                 skipped_question_markers.append(start)
                 continue
@@ -587,7 +713,9 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
     events.sort(key=lambda e: (e[0], 0 if e[1]=='part' else (1 if e[1]=='solution' else 2)))
 
     part, stream = 1, 'exam'
-    records, tables, document_issues = {}, {}, []
+    records, tables, document_issues = {}, dict(appendix_table), []
+    numbering_starts = {}
+    declared_counts = {}
     for position in skipped_question_markers:
         page = next((p for a, b, p in page_spans if a <= position < b), None)
         document_issues.append(f'unparsed_question_marker:page{page or "unknown"}:offset{position}')
@@ -607,16 +735,28 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
             continue
         if event == 'part':
             parsed_p = parse_part_id(match)
-            if parsed_p in part_heading_seen:
+            if (parsed_p in part_heading_seen
+                    and any(k[0] == parsed_p and record['exam'] for k, record in records.items())):
                 stream = 'solution'
             else:
                 part_heading_seen.add(parsed_p)
             part = parsed_p
+            stated_range = re.search(r'(?i)t[ừù]\s+c[âa]u\s+(\d+)\s+đ[ếe]n\s+(?:c[âa]u\s+)?(\d+)', match.group())
+            if stated_range:
+                first, last = map(int, stated_range.groups())
+                if 1 <= first <= last:
+                    numbering_starts[(stream, part)] = first
+                    if stream == 'exam':
+                        declared_counts[part] = last - first + 1
             for n, vals in table_answers(text[match.end():end], part).items():
-                tables.setdefault((part, n), []).extend(vals)
+                first = numbering_starts.get((stream, part), numbering_starts.get(('exam', part), 1))
+                local_n = n - first + 1 if n >= first else n
+                tables.setdefault((part, local_n), []).extend(vals)
             continue
 
-        n = int(match.group(2))
+        source_n = int(match.group(2))
+        numbering_start = numbering_starts.get((stream, part), numbering_starts.get(('exam', part), 1))
+        n = source_n - numbering_start + 1 if source_n >= numbering_start else source_n
         raw_body = text[match.end():end].strip()
         raw_body = re.split(r'(?im)^\s*[-–—=]+\s*H[EÊÉeêé]T\s*[-–—=]*\s*$', raw_body)[0].strip()
 
@@ -787,8 +927,7 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
             info['pages']['solution'].extend(sol_pages)
 
     has_solution_stream = any(info['solution'] for info in records.values())
-    if not has_solution_stream:
-        document_issues.append('missing_solution_section')
+    # An answer-only exam is a valid source format.
 
     def get_blocks_for(target_pages, text_content, source_ranges):
         b_ids = []
@@ -866,6 +1005,9 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
         )
         if math_fragment_block_ids:
             issues.append('needs_review_math_fragment')
+        if any(b.get('needs_review_source_recovery') for b in (blocks or [])
+               if b.get('block_id') in related_block_ids):
+            issues.append('needs_review_source_recovery')
 
         kind = 'true_false' if part == 2 else ('short_answer' if part == 3 else 'multiple_choice')
         table_vals = tables.get((part, n), [])
@@ -915,8 +1057,7 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
             if not answer:
                 issues.append('answer_missing_or_conflicting')
 
-        if not sol:
-            issues.append('solution_not_found')
+        # Empty solution is an intentional value for answer-only sources.
         if not stem:
             issues.append('empty_question')
 
@@ -930,6 +1071,7 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
             'id': f'P{part}_Q{n:02d}',
             'part': part,
             'question_number': n,
+            'source_question_number': n + numbering_starts.get(('exam', part), 1) - 1,
             'type': kind,
             'question': question_text,
             'choices': options if kind == 'multiple_choice' else {},
@@ -951,7 +1093,7 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
             'provenance': {
                 'answer_source': res.get('source'),
                 'solution_presence': 'confirmed_absent' if not sol else 'present',
-                'answer_policy': 'solution_first_v1',
+                'answer_policy': 'solution_then_unique_table_v2',
                 'pages': {
                     'exam': exam_pages_clean,
                     'solution': sol_pages_clean
@@ -982,6 +1124,14 @@ def parse_document(text, page_spans=None, blocks=None, pdf_path=None):
         nums = [q['question_number'] for q in questions if q['part'] == part]
         if sorted(nums) != list(range(1, max(nums) + 1)):
             document_issues.append(f'question_number_gaps:part{part}')
+    for declared_part, expected_count in declared_counts.items():
+        observed = {q['question_number'] for q in questions if q['part'] == declared_part}
+        missing = sorted(set(range(1, expected_count + 1)) - observed)
+        if missing:
+            document_issues.append(
+                f'questions_missing_from_declared_range:part{declared_part}:'
+                + ','.join(map(str, missing))
+            )
 
     return questions, sorted(set(document_issues))
 

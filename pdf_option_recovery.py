@@ -98,7 +98,7 @@ def recover_incomplete_choices(questions, document, output_dir):
             if not isinstance(page_number, int) or not 1 <= page_number <= len(document):
                 continue
             page = document[page_number - 1]
-            rects = option_rectangles(page, question.get('question_number', 0))
+            rects = option_rectangles(page, question.get('source_question_number', question.get('question_number', 0)))
             if not rects:
                 continue
             names = {}

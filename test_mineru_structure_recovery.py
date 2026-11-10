@@ -165,6 +165,35 @@ def test_stage_one_detects_missing_final_question_without_number_gap():
         'question_coverage:part3:expected1-6:actual[1, 2, 3, 4, 5]']
 
 
+def test_extra_solution_numbers_remain_review_issue_without_losing_exam():
+    from Extraction_pipeline.run_pipeline import apply_publication_gate
+    issues = ['orphan_solution:P2_Q5']
+    assert stage1_structure_errors(issues) == []
+    quality = apply_publication_gate({'questions_needing_review': 0,
+                                      'latex_fields_with_issues': 0},
+                                     [{'id': 'P1_Q01'}], issues, False)
+    assert quality['automated_gate_passed'] is False
+
+
+def test_omitted_text_page_is_recovered_and_audited(tmp_path):
+    import pymupdf
+    from Extraction_pipeline.extraction import recover_omitted_text_pages, inspect_pdf_pages
+    pdf = tmp_path / 'two_pages.pdf'
+    with pymupdf.open() as doc:
+        first = doc.new_page()
+        first.insert_text((40, 40), 'Câu 1. Chọn đáp án A.')
+        second = doc.new_page()
+        second.insert_text((40, 40),
+                           'Câu 2. Lời giải gồm nhiều bước và dữ kiện quan trọng. ' * 3)
+        doc.save(pdf)
+    blocks = [{'type': 'text', 'page_idx': 0, 'text': 'Câu 1. Chọn đáp án A.'}]
+    events = recover_omitted_text_pages(blocks, pdf, tmp_path)
+    assert [event['page'] for event in events] == [2]
+    assert blocks[-1]['source_engine'] == 'pdf_text_fallback'
+    assert blocks[-1]['needs_review_source_recovery'] is True
+    assert inspect_pdf_pages(blocks, pdf, tmp_path)[0] == []
+
+
 def test_mineru_page_metadata_is_not_silently_assigned_to_first_page():
     from Extraction_pipeline.extraction import source_page_index
     assert source_page_index({'page_idx': 2}) == 2

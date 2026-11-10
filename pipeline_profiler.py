@@ -25,13 +25,14 @@ from typing import Any, Dict, List, Optional
 import re
 
 QUESTION_ID_PATTERN = re.compile(
-    r'^(?:(?:202[0-9]_[a-zA-Z0-9_-]+_)?[pP][1-3]_[qQ][0-9]{1,2}|[pP][1-3]_[qQ][0-9]{1,2}|[qQ][0-9]{1,2}|sample_[qQ][0-9]{1,2})$'
+    r'^(?:doc_[a-fA-F0-9]{64}_[pP][1-3]_[qQ][0-9]{1,2}|(?:202[0-9]_[a-zA-Z0-9_-]+_)?[pP][1-3]_[qQ][0-9]{1,2}|[qQ][0-9]{1,2}|sample_[qQ][0-9]{1,2})$'
 )
 CHUNK_ID_PATTERN = re.compile(r'^(?:c|chunk_)[0-9]{1,4}(?:_[0-9]+)?$', re.IGNORECASE)
 MODEL_PATTERN = re.compile(r'^[a-zA-Z0-9._-]+:[a-zA-Z0-9_.-]+$')
 DIGEST_PATTERN = re.compile(r'^(?:sha256:)?[a-fA-F0-9]{64}$')
 
 KNOWN_MODELS = {
+    'qwen3.5:4b',
     'qwen2.5:3b-instruct-q5_K_M', 'qwen2.5:7b-instruct-q5_K_M',
     'qwen2.5:14b-instruct-q5_K_M', 'qwen2.5:14b-instruct-q4_K_M', 'qwen2.5:72b-instruct-q5_K_M',
     'source_rules_v1', 'qwen2.5:3b', 'qwen2.5:7b', 'qwen2.5:14b',
@@ -89,7 +90,7 @@ def sanitize_chunk_id(val: Any) -> Optional[str]:
 
 QUANT_SUFFIX = r'(?:-(?:instruct(?:-(?:q[458]_[kK]_[mM]|q8_0))?|q[458]_[kK]_[mM]|q8_0|fp16))?'
 STRICT_MODEL_PATTERN = re.compile(
-    r'^(?:(?:qwen2\.5(?:-coder)?|llama3(?:\.[1-3])?|deepseek-math|mistral|phi3):(?:\d+(?:\.\d+)?b' + QUANT_SUFFIX + r'|latest)|source_rules_v1)$',
+    r'^(?:(?:qwen2\.5(?:-coder)?|qwen3\.5|llama3(?:\.[1-3])?|deepseek-math|mistral|phi3):(?:\d+(?:\.\d+)?b' + QUANT_SUFFIX + r'|latest)|source_rules_v1)$',
     re.IGNORECASE
 )
 

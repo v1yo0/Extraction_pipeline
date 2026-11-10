@@ -15,9 +15,11 @@ from Extraction_pipeline.latex_sanitizer import PROJECT_METADATA_TOPICS, BLOOM_M
 from Extraction_pipeline.content_evidence import (TOPIC_DEFINITIONS, explicit_topic,
     cross_field_issues, topic_from_question, direct_reading_bloom)
 from Extraction_pipeline.source_fidelity import align_prose_to_pdf, repair_visible_prose, native_plain_stem
-from Extraction_pipeline.vietnamese_corrector import (
+from Extraction_pipeline.text_protection import (
     mask_math_and_decorations, loses_vietnamese_marks, safe_spacing_repair,
 )
+
+DEFAULT_QWEN_MODEL = 'qwen3.5:4b'
 
 try:
     from Extraction_pipeline.latex_sanitizer import latex_issues
@@ -1440,9 +1442,9 @@ def validate_math_invariants(original_text, corrected_text):
 
 # --- 3. SYSTEM PROMPTS ---
 
-BASE_SYSTEM_INSTRUCTION = """Bạn là người hiệu đính tiếng Việt và phân loại cho đề Toán THPT. Đầu vào là văn bản ĐÃ QUA ViT5; thực hiện hiệu đính lỗi OCR kết hợp phân loại bài toán.
+BASE_SYSTEM_INSTRUCTION = """Bạn là người hiệu đính tiếng Việt cho đề Toán THPT. Đầu vào là văn bản do MinerU trích xuất; thực hiện hiệu đính lỗi chính tả/OCR.
 Chỉ sửa lỗi mất dấu, dấu sai, chữ OCR sai hoặc từ tiếng Việt không có nghĩa khi ngữ cảnh xác định được chắc chắn. Giữ nguyên ý nghĩa, thứ tự và toàn bộ dữ kiện của đề, phương án, mệnh đề và lời giải. Không diễn đạt lại, tóm tắt, thêm bước giải, tự giải hay sửa đáp án.
-Ranh giới trường: corrected_question chỉ chứa nội dung stage2_question; corrected_solution chỉ chứa nội dung stage2_solution. Không chép đề hoặc các phương án/mệnh đề vào lời giải, và không đưa lời giải vào đề hay mệnh đề. Nếu văn bản đầu vào đã bị lặp, chỉ hiệu đính trong phạm vi từng trường, không tự sáng tác phần thiếu.
+Ranh giới trường: corrected_question chỉ chứa nội dung mineru_question; corrected_solution chỉ chứa nội dung mineru_solution. Không chép đề hoặc các phương án/mệnh đề vào lời giải, và không đưa lời giải vào đề hay mệnh đề. Nếu văn bản đầu vào đã bị lặp, chỉ hiệu đính trong phạm vi từng trường, không tự sáng tác phần thiếu.
 Giữ Y HỆT mọi số, dấu số, biến, toán tử, công thức LaTeX, bảng, hình/đường dẫn ảnh, nhãn phương án và trình tự phép tính. Không chuẩn hóa, tính lại hay bọc lại công thức. Không đổi định dạng Markdown/HTML. Nếu không chắc một chữ, giữ nguyên chữ đó và đặt needs_review=true kèm correction_notes.
 Phân loại cùng lượt:
 - topic: Chọn chính xác 1 chủ đề phù hợp nhất từ danh mục chuẩn.
@@ -1500,20 +1502,20 @@ def _source_evidence(question, source_blocks, source_audit=None):
 
 
 def build_correction_prompt(question, source_blocks=None, source_audit=None):
-    """Send Stage 2 text fields without repeating MinerU blocks or old OCR."""
+    """Send MinerU text fields without repeating MinerU blocks or old OCR."""
     qtype = question.get('type', 'multiple_choice')
 
     input_payload = {
         "id": question.get('id', ''),
         "type": qtype,
-        "stage2_question": question.get('question', ''),
-        "stage2_solution": question.get('solution', ''),
+        "mineru_question": question.get('question', ''),
+        "mineru_solution": question.get('solution', ''),
     }
 
     if qtype == 'multiple_choice':
-        input_payload["stage2_choices"] = question.get('choices', {})
+        input_payload["mineru_choices"] = question.get('choices', {})
     elif qtype == 'true_false':
-        input_payload["stage2_statements"] = [
+        input_payload["mineru_statements"] = [
             {"key": s.get('key'), "text": s.get('text')}
             for s in question.get('statements', [])
         ]
@@ -1530,7 +1532,7 @@ def build_correction_prompt(question, source_blocks=None, source_audit=None):
         'công thức và vị trí phương án trong lớp chữ PDF có thể bị rối):\n'
         f'{native_reference}\n'
         f'THAM CHIẾU LỜI GIẢI PDF GỐC (chỉ xác nhận chữ):\n{native_solution}\n'
-        f"DỮ LIỆU ViT5:\n{json.dumps(input_payload, ensure_ascii=False, separators=(',', ':'))}"
+        f"DỮ LIỆU MinerU:\n{json.dumps(input_payload, ensure_ascii=False, separators=(',', ':'))}"
     )
     return prompt
 
@@ -1569,20 +1571,24 @@ class CoverageResult:
 _QWEN_TOKENIZER = None
 
 def get_qwen_tokenizer():
-    """Require a local tokenizer to plan context without an estimated token count."""
+    """Require the matching Qwen3.5 tokenizer for strict context planning."""
     global _QWEN_TOKENIZER
     if _QWEN_TOKENIZER is not None:
         return _QWEN_TOKENIZER
     import glob
     import os
     from tokenizers import Tokenizer
-    paths = glob.glob(
-        os.path.expanduser('~/.cache/huggingface/hub/models--Qwen--Qwen2.5*/**/tokenizer.json'),
+    configured = os.environ.get('QWEN_TOKENIZER_PATH')
+    if configured and not os.path.isfile(configured):
+        raise RuntimeError(f'QWEN_TOKENIZER_PATH does not exist: {configured}')
+    paths = [configured] if configured else glob.glob(
+        os.path.expanduser('~/.cache/huggingface/hub/models--Qwen--Qwen3.5-4B/**/tokenizer.json'),
         recursive=True,
     )
     if not paths:
-        paths = glob.glob(os.path.expanduser('~/.cache/huggingface/hub/**/Qwen*/**/tokenizer.json'), recursive=True)
-    _QWEN_TOKENIZER = Tokenizer.from_file(paths[0]) if paths else Tokenizer.from_pretrained('Qwen/Qwen2.5-14B-Instruct')
+        raise RuntimeError('Qwen3.5 tokenizer unavailable; download Qwen/Qwen3.5-4B tokenizer.json '
+                           'and set QWEN_TOKENIZER_PATH')
+    _QWEN_TOKENIZER = Tokenizer.from_file(paths[0])
     return _QWEN_TOKENIZER
 
 
@@ -1645,16 +1651,16 @@ def build_solution_chunk_prompt(
     total_chunks=1, chunk_index=0, max_prompt_tokens=2816,
     token_counter=None,
 ):
-    """Correct only the ViT5 solution slice; omit duplicate source evidence."""
+    """Correct only the MinerU solution slice; omit duplicate source evidence."""
     payload = {
         'id': question.get('id', ''),
         'chunk_id': chunk.get('chunk_id', ''),
         'chunk_index': chunk_index + 1,
         'total_chunks': total_chunks,
-        'stage2_solution_chunk': chunk.get('core_text', ''),
+        'mineru_solution_chunk': chunk.get('core_text', ''),
     }
     return (BASE_SYSTEM_INSTRUCTION + '\nChỉ trả corrected_chunk_solution cho đoạn này. '
-            'Không lặp lại đoạn trước/sau.\nDỮ LIỆU ViT5:\n' +
+            'Không lặp lại đoạn trước/sau.\nDỮ LIỆU MinerU:\n' +
             json.dumps(payload, ensure_ascii=False, separators=(',', ':')))
 
 
@@ -1662,23 +1668,23 @@ def build_stem_prompt(
     question, source_blocks=None, source_audit=None,
     max_prompt_tokens=2816, token_counter=None,
 ):
-    """Correct the ViT5 stem and classify it when solution chunking is necessary."""
+    """Correct the MinerU stem and classify it when solution chunking is necessary."""
     qtype = question.get('type', 'multiple_choice')
     payload = {
         'id': question.get('id', ''),
         'type': qtype,
-        'stage2_question': question.get('question', ''),
+        'mineru_question': question.get('question', ''),
     }
     if qtype == 'multiple_choice':
-        payload['stage2_choices'] = question.get('choices', {})
+        payload['mineru_choices'] = question.get('choices', {})
     elif qtype == 'true_false':
-        payload['stage2_statements'] = [
+        payload['mineru_statements'] = [
             {'key': s.get('key'), 'text': s.get('text')}
             for s in question.get('statements', [])]
     native_reference = question.get('provenance', {}).get('native_exam_reference', '')[:2000]
     return (BASE_SYSTEM_INSTRUCTION + '\nChỉ hiệu đính câu hỏi và phương án/mệnh đề kết hợp phân loại topic, cognitive_level.\n'
             'THAM CHIẾU CHỮ PDF GỐC (chỉ dùng xác nhận từ tiếng Việt, bỏ qua công thức rối):\n' +
-            native_reference + '\nDỮ LIỆU ViT5:\n' +
+            native_reference + '\nDỮ LIỆU MinerU:\n' +
             json.dumps(payload, ensure_ascii=False, separators=(',', ':')))
 
 
@@ -2203,7 +2209,7 @@ class OllamaServerError(RuntimeError):
 def call_ollama(
     prompt,
     schema,
-    model='qwen2.5:3b-instruct-q5_K_M',
+    model=DEFAULT_QWEN_MODEL,
     base_url='http://127.0.0.1:11434',
     timeout=300,
     num_ctx=16384,
@@ -2227,6 +2233,8 @@ def call_ollama(
             'repeat_penalty': 1.15
         }
     }
+    if model.startswith('qwen3.5:'):
+        payload['think'] = False
     req = urllib.request.Request(
         base_url.rstrip('/') + '/api/generate',
         data=json.dumps(payload).encode('utf-8'),
@@ -3059,7 +3067,7 @@ def validate_solution_answer_consistency(orig_q, candidate_solution):
     return (True, None, {})
 
 
-def build_stage3_snapshot_and_diffs(
+def build_qwen_snapshot_and_diffs(
     orig_q: Dict[str, Any],
     final_q: Dict[str, Any],
     status: str,
@@ -3069,9 +3077,9 @@ def build_stage3_snapshot_and_diffs(
     solution_chunks_meta: Optional[List[Dict[str, Any]]] = None,
     error_notes: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """Build snapshot and diff structure for Stage 3 (Qwen) according to DATA_CONTRACT_3_STAGES.md.
+    """Build the Qwen snapshot and MinerU-to-Qwen field diffs.
 
-    A completed Stage 3 snapshot always has status 'applied'.
+    A completed Stage 2 snapshot always has status 'applied'.
     """
     qtype = orig_q.get('type', 'multiple_choice')
     s2_q = orig_q.get('question', '')
@@ -3115,7 +3123,7 @@ def build_stage3_snapshot_and_diffs(
         else:
             raw_output = ""
 
-    stage3_snapshot = {
+    qwen_snapshot = {
         "status": status,
         "model": model,
         "raw_output": raw_output,
@@ -3128,8 +3136,8 @@ def build_stage3_snapshot_and_diffs(
         "error_notes": error_notes
     }
 
-    # Build diffs stage2_to_stage3
-    diff_stage2_to_stage3 = {
+    # Build diffs stage1_to_stage2
+    diff_stage1_to_stage2 = {
         "question": {
             "before": s2_q,
             "after": final_q_text,
@@ -3148,7 +3156,7 @@ def build_stage3_snapshot_and_diffs(
         for k in 'ABCD':
             b_val = s2_choices.get(k, '')
             a_val = final_choices.get(k, '')
-            diff_stage2_to_stage3["choices"][k] = {
+            diff_stage1_to_stage2["choices"][k] = {
                 "before": b_val,
                 "after": a_val,
                 "changed": b_val.strip() != a_val.strip()
@@ -3159,7 +3167,7 @@ def build_stage3_snapshot_and_diffs(
         for k in 'abcd':
             b_val = b_map.get(k, '')
             a_val = a_map.get(k, '')
-            diff_stage2_to_stage3["statements"][k] = {
+            diff_stage1_to_stage2["statements"][k] = {
                 "before": b_val,
                 "after": a_val,
                 "changed": b_val.strip() != a_val.strip()
@@ -3174,14 +3182,14 @@ def build_stage3_snapshot_and_diffs(
                 "after": cm.get('applied', ''),
                 "changed": cm.get('before', '').strip() != cm.get('applied', '').strip()
             })
-        diff_stage2_to_stage3["solution_chunks"] = diff_chunks
+        diff_stage1_to_stage2["solution_chunks"] = diff_chunks
 
-    return stage3_snapshot, diff_stage2_to_stage3
+    return qwen_snapshot, diff_stage1_to_stage2
 
 
 def correct_question(
     question,
-    model='qwen2.5:3b-instruct-q5_K_M',
+    model=DEFAULT_QWEN_MODEL,
     base_url='http://127.0.0.1:11434',
     timeout=600,
     mock_response=None,
@@ -3222,27 +3230,30 @@ def correct_question(
     chunk_coverage_issues = []
 
     if force_chunked or mock_chunk_responses is not None or (mock_response is None and counter(prompt) > input_limit):
-        if not (original.get('solution') or '').strip():
-            raise ValueError(f"Qwen prompt exceeds context for {original.get('id')}")
+        has_solution = bool((original.get('solution') or '').strip())
         chunk_limits = dict(limits)
         chunk_limits.setdefault('max_chunk_core_tokens', 300)
-        chunks = plan_solution_chunks(original, source_blocks=source_blocks,
-                                      source_audit=source_audit, token_counter=counter,
-                                      limits=chunk_limits)
-        if not chunks:
+        chunks = (plan_solution_chunks(original, source_blocks=source_blocks,
+                                       source_audit=source_audit, token_counter=counter,
+                                       limits=chunk_limits) if has_solution else [])
+        if has_solution and not chunks:
             raise ValueError(f"Qwen cannot partition solution for {original.get('id')}")
         stem_prompt = build_stem_prompt(original, source_blocks, source_audit,
                                         max_prompt_tokens=input_limit, token_counter=counter)
         if counter(stem_prompt) > input_limit:
             raise ValueError(f"Qwen stem exceeds context for {original.get('id')}")
+        stem_fields = {'question': original.get('question', ''),
+                       'choices_or_statements': original.get('choices', original.get('statements', []))}
+        stem_estimate = counter(json.dumps(stem_fields, ensure_ascii=False)) + 256
+        stem_reserve = min(output_reserve, max(512, int(stem_estimate * 1.3)))
         if mock_chunk_responses is not None:
             stem = mock_chunk_responses.get('__stem__')
             stem_raw = json.dumps(stem, ensure_ascii=False) if stem is not None else ''
         else:
             stem, stem_raw = call_ollama_with_length_retry(
                 stem_prompt, get_stem_schema(qtype), model, base_url, timeout,
-                num_ctx=context_for_prompt(stem_prompt, counter, output_reserve, num_ctx),
-                num_predict=output_reserve, counter=counter, profiler=profiler,
+                num_ctx=context_for_prompt(stem_prompt, counter, stem_reserve, num_ctx),
+                num_predict=stem_reserve, counter=counter, profiler=profiler,
                 profile_meta={'task_type': 'stem_correction', 'question_id': original.get('id'),
                               'field_or_chunk': 'stem'})
         if not isinstance(stem, dict) or not isinstance(stem.get('corrected_question'), str):
@@ -3302,7 +3313,7 @@ def correct_question(
             raise ValueError(f"Qwen solution partition invalid for {original.get('id')}: {structural_issues}")
         chunk_coverage_issues = sorted(set(coverage.issues + chunk_coverage_issues))
         candidate = dict(stem)
-        candidate['corrected_solution'] = merge_solution_chunks(chunks, chunk_outputs)
+        candidate['corrected_solution'] = merge_solution_chunks(chunks, chunk_outputs) if has_solution else ''
         candidate['needs_review'] = bool(stem.get('needs_review') or any(x.get('needs_review') for x in chunk_outputs))
         candidate['correction_notes'] = '; '.join(str(x.get('correction_notes', '')) for x in [stem, *chunk_outputs] if x.get('correction_notes'))
         raw_output = json.dumps({'stem_raw': stem_raw, 'chunks': chunk_meta}, ensure_ascii=False)
@@ -3323,7 +3334,7 @@ def correct_question(
                     profile_meta={'task_type': 'monolithic_correction', 'question_id': original.get('id'),
                                   'field_or_chunk': 'full_question'})
             except OllamaServerError as exc:
-                if exc.status not in (500, 502, 503, 504) or not original.get('solution'):
+                if exc.status not in (500, 502, 503, 504):
                     raise
                 # On a small GPU, the monolithic 8k context can fail even when
                 # its actual answer fits in 4k. Retry once with the smallest
@@ -3355,7 +3366,7 @@ def correct_question(
                         token_counter=token_counter, limits=limits, profiler=profiler,
                         force_chunked=True)
             except ValueError as exc:
-                if str(exc) != 'Correction generation truncated' or not original.get('solution'):
+                if str(exc) != 'Correction generation truncated':
                     raise
                 return correct_question(
                     original, model=model, base_url=base_url, timeout=timeout,
@@ -3364,6 +3375,49 @@ def correct_question(
                     force_chunked=True)
 
     projection_issues = []
+    if qtype == 'true_false' and mock_response is None and mock_chunk_responses is None:
+        statements = candidate.get('corrected_statements')
+        source_statements = original.get('statements', [])
+        valid_source = (isinstance(source_statements, list) and len(source_statements) == 4
+                        and all(isinstance(item, dict) and isinstance(item.get('key'), str)
+                                and isinstance(item.get('text'), str)
+                                for item in source_statements)
+                        and {item['key'] for item in source_statements} == set('abcd'))
+        valid_texts = (isinstance(statements, list) and len(statements) == 4
+                       and all(isinstance(item, dict) and isinstance(item.get('key'), str)
+                               and isinstance(item.get('text'), str)
+                               for item in statements))
+        if valid_source and valid_texts and {item.get('key') for item in statements} != set('abcd'):
+            # Array item schemas cannot enforce uniqueness across keys. Ask for a
+            # corrected mapping once; never infer which duplicate belongs to a
+            # missing key from its position.
+            retry_prompt = (prompt + '\nPhản hồi trước có khóa mệnh đề bị trùng hoặc thiếu. '
+                            'Trả lại đầy đủ a, b, c, d đúng theo mệnh đề nguồn; '
+                            'không đổi nội dung câu hỏi hay lời giải.')
+            try:
+                retry, retry_raw = call_ollama(
+                    retry_prompt, get_correction_schema(qtype), model, base_url, timeout,
+                    num_ctx=context_for_prompt(retry_prompt, counter, output_reserve, num_ctx),
+                    num_predict=output_reserve, return_raw=True, profiler=profiler,
+                    profile_meta={'task_type': 'statement_key_retry',
+                                  'question_id': original.get('id'), 'field_or_chunk': 'statements'})
+                repaired = retry.get('corrected_statements') if isinstance(retry, dict) else None
+                if (isinstance(repaired, list) and len(repaired) == 4
+                        and all(isinstance(item, dict) and isinstance(item.get('key'), str)
+                                and isinstance(item.get('text'), str)
+                                for item in repaired)
+                        and {item.get('key') for item in repaired} == set('abcd')):
+                    candidate['corrected_statements'] = repaired
+                    raw_output = json.dumps({'initial': raw_output, 'statement_retry': retry_raw}, ensure_ascii=False)
+                else:
+                    projection_issues.append('qwen_statement_keys_invalid:source_statements_retained')
+            except (ValueError, RuntimeError, urllib.error.URLError):
+                projection_issues.append('qwen_statement_keys_invalid:source_statements_retained')
+            if projection_issues:
+                candidate['corrected_statements'] = [
+                    {'key': item['key'], 'text': item['text']} for item in source_statements]
+                candidate['needs_review'] = True
+
     classification_issue = None
     classification_raw = None
     classification_applied = False
@@ -3386,6 +3440,9 @@ def correct_question(
                 if constrained != proposed:
                     projection_issues.append(f'qwen_constrained_to_source:{field}')
                 candidate[field] = constrained
+        if not (original.get('solution') or '').strip() and candidate.get('corrected_solution'):
+            candidate['corrected_solution'] = ''
+            projection_issues.append('qwen_constrained_to_source:solution')
         if qtype == 'multiple_choice' and isinstance(candidate.get('corrected_choices'), dict):
             for key in 'ABCD':
                 proposed = candidate['corrected_choices'].get(key)
@@ -3536,11 +3593,11 @@ def correct_question(
     final['review_issues'] = sorted(set(final.get('review_issues', []) + warnings))
     final['needs_review'] = bool(final['review_issues'])
     final['status'] = 'needs_review' if final['needs_review'] else 'automated_checks_passed'
-    snapshot, diff = build_stage3_snapshot_and_diffs(
+    snapshot, diff = build_qwen_snapshot_and_diffs(
         original, final, status='applied', model=model, raw_output=raw_output,
         parsed_json=candidate, solution_chunks_meta=chunk_meta)
-    final.setdefault('snapshots', {})['stage3_qwen'] = snapshot
-    final.setdefault('diffs', {})['stage2_to_stage3'] = diff
+    final.setdefault('snapshots', {})['stage2_qwen'] = snapshot
+    final.setdefault('diffs', {})['stage1_to_stage2'] = diff
     audit = {
         'id': final.get('id'), 'global_id': final.get('global_id'), 'type': qtype,
         'status': 'applied_with_warnings' if warnings else 'accepted',

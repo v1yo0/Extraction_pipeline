@@ -63,20 +63,19 @@ def check_output(output_dir, project_root, manifest_override=None, source_path=N
     if not isinstance(source_name, str) or not isinstance(source_hash, str):
         issue('missing_source_identity')
     else:
-        source = Path(source_path).resolve() if source_path is not None else (project / source_name).resolve()
-        if not source.is_file() or (source_path is None and not source.is_relative_to(project)):
-            # Standalone audits may inspect a Kaggle artifact from another workspace.
-            # The running pipeline passes its exact input path and skips this scan.
-            for search_root in (Path('/kaggle/input'), Path.cwd()):
-                if not search_root.exists():
-                    continue
-                for cand in search_root.rglob(Path(source_name).name):
-                    if cand.is_file() and _sha256(cand) == source_hash:
-                        source = cand
-                        break
-                if source.is_file() and _sha256(source) == source_hash:
-                    break
-        if not source.is_file():
+        explicit_source = source_path if source_path is not None else manifest.get('source_path')
+        if explicit_source is not None and (not isinstance(explicit_source, (str, Path))
+                                            or not Path(explicit_source).is_absolute()):
+            issue('invalid_source_path', source_path=str(explicit_source))
+            source = None
+        elif explicit_source:
+            source = Path(explicit_source).resolve()
+        else:
+            source = (project / source_name).resolve()
+            if not source.is_relative_to(project):
+                issue('invalid_source_path', source_file=source_name)
+                source = None
+        if source is None or not source.is_file():
             issue('source_unavailable', source_file=source_name)
         elif _sha256(source) != source_hash:
             issue('source_hash_mismatch', source_file=source_name)
@@ -122,10 +121,17 @@ def check_output(output_dir, project_root, manifest_override=None, source_path=N
                 issue('missing_review_approval')
             elif not all(review.get(key) for key in ('candidate_sha256', 'acceptance_sha256', 'approval_sha256', 'reviewer')):
                 issue('incomplete_review_approval')
-        if len(final) != len(records) or manifest.get('accepted_questions') != len(final):
-            issue('final_count_mismatch', final=len(final), candidate=len(records))
-    elif final or manifest.get('accepted_questions') != 0:
+    if manifest.get('draft_export') is True:
+        if ready:
+            issue('draft_export_with_publication_ready')
+        if manifest.get('accepted_questions') != 0:
+            issue('draft_accepted_count_mismatch')
+    elif not ready and (final or manifest.get('accepted_questions') != 0):
         issue('final_leak_while_gate_closed', final=len(final))
+    if (ready or manifest.get('draft_export') is True) and (
+            len(final) != len(records) or manifest.get('exported_questions', len(final)) != len(final)
+            or (ready and manifest.get('accepted_questions') != len(final))):
+        issue('final_count_mismatch', final=len(final), candidate=len(records))
 
     candidate_by_id = {q.get('id'): q for q in records if isinstance(q, dict)}
     for index, row in enumerate(final):
@@ -135,8 +141,18 @@ def check_output(output_dir, project_root, manifest_override=None, source_path=N
         original = candidate_by_id.get(row['id'])
         if original is None:
             issue('final_id_without_candidate', id=row['id'])
-        elif any(row.get(key) != original.get(key) for key in ('type', 'question', 'answer', 'solution', 'topic', 'cognitive_level')):
+        elif any(row.get(key) != original.get(key) for key in ('type', 'question', 'solution', 'cognitive_level')) or row.get('topic') != (original.get('topic') or ''):
             issue('final_candidate_content_mismatch', id=row['id'])
+        if original is not None:
+            answer = original.get('answer')
+            if original.get('type') == 'true_false':
+                expected_answer = {key: answer.get(key, '') for key in 'abcd'} if isinstance(answer, dict) else {}
+            elif original.get('type') == 'multiple_choice':
+                expected_answer = str(answer).strip().upper() if answer else ''
+            else:
+                expected_answer = str(answer).strip() if answer is not None else ''
+            if row.get('answer') != expected_answer:
+                issue('final_candidate_content_mismatch', id=row['id'], field='answer')
         for asset in row.get('images', []):
             if not isinstance(asset, str):
                 issue('invalid_asset_path', id=row['id'])

@@ -300,7 +300,8 @@ def resolve_multiple_choice(solution_text, table_values, choices=None, pages=Non
             )
             table_candidates.append(cand)
 
-    table_ans = table_candidates[0]["normalized_value"] if table_candidates else None
+    table_values_found = {c["normalized_value"] for c in table_candidates}
+    table_ans = next(iter(table_values_found)) if len(table_values_found) == 1 else None
 
     candidates = list(sol_candidates)
     candidates.extend(table_candidates)
@@ -309,7 +310,7 @@ def resolve_multiple_choice(solution_text, table_values, choices=None, pages=Non
     audit_flags = []
     needs_review = False
 
-    # An answer table is corroborating evidence only; the solution must identify the answer.
+    # A unique answer-table value can supply the answer when no solution exists.
     if sol_status == "found":
         evidence.append({
             "source": "solution",
@@ -331,7 +332,7 @@ def resolve_multiple_choice(solution_text, table_values, choices=None, pages=Non
         evidence.append({
             "source": "answer_table",
             "value": table_ans,
-            "selected": False
+            "selected": sol_status == "absent"
         })
 
     disagreement = False
@@ -355,6 +356,11 @@ def resolve_multiple_choice(solution_text, table_values, choices=None, pages=Non
         source = "solution"
         status = "unreadable"
         needs_review = True
+    elif table_ans:
+        final_answer = table_ans
+        source = "answer_table"
+        status = "found"
+        needs_review = False
     else:
         final_answer = None
         source = None
@@ -469,6 +475,7 @@ def resolve_true_false(solution_text, table_values, statements=None, pages=None,
 
     table_map = {}
     raw_tbl_map = {}
+    conflicting_table_keys = set()
     for tv in table_values:
         parsed = parse_tf_table_value(tv)
         if parsed:
@@ -479,8 +486,10 @@ def resolve_true_false(solution_text, table_values, statements=None, pages=None,
                         raw_tbl_map[k] = tv.get(k)
                     else:
                         raw_tbl_map[k] = tv
-            if len(table_map) == 4:
-                break
+                elif table_map[k] != val:
+                    conflicting_table_keys.add(k)
+    for k in conflicting_table_keys:
+        table_map[k] = None
 
     final_answers = {}
     item_sources = {}
@@ -488,6 +497,8 @@ def resolve_true_false(solution_text, table_values, statements=None, pages=None,
     evidence = []
     candidates = []
     audit_flags = []
+    if conflicting_table_keys:
+        audit_flags.append('answer_table_conflict')
     has_internal_contradiction = False
 
     for k in "abcd":
@@ -555,8 +566,11 @@ def resolve_true_false(solution_text, table_values, statements=None, pages=None,
                 disagreements.append(k)
                 audit_flags.append(f"statement_disagreement_{k}")
         else:
-            final_answers[k] = None
-            item_sources[k] = None
+            final_answers[k] = tbl_val
+            item_sources[k] = "answer_table" if tbl_val else None
+            if tbl_val:
+                evidence.append({"item": k, "source": "answer_table", "value": tbl_val,
+                                 "quote": str(raw_tbl_map.get(k, tbl_val))})
 
     has_solution = any(source == "solution" for source in item_sources.values())
     if has_internal_contradiction:
@@ -566,7 +580,11 @@ def resolve_true_false(solution_text, table_values, statements=None, pages=None,
     elif has_solution:
         source = "solution"
         status = "found" if all(final_answers.get(k) is not None for k in "abcd") else "incomplete"
-        needs_review = bool(disagreements or status == "incomplete")
+        needs_review = bool(disagreements or status == "incomplete" or conflicting_table_keys)
+    elif all(final_answers.get(k) is not None for k in "abcd"):
+        source = "answer_table"
+        status = "found"
+        needs_review = False
     else:
         source = None
         status = "missing"
@@ -923,7 +941,8 @@ def resolve_short_answer(solution_text, table_values, question_text="", pages=No
                 )
                 table_candidates.append(cand)
 
-    table_ans = table_candidates[0]["normalized_value"] if table_candidates else None
+    table_values_found = {c["normalized_value"] for c in table_candidates}
+    table_ans = next(iter(table_values_found)) if len(table_values_found) == 1 else None
 
     def to_float(s):
         try:
@@ -963,7 +982,7 @@ def resolve_short_answer(solution_text, table_values, question_text="", pages=No
         evidence.append({
             "source": "answer_table",
             "value": table_ans,
-            "selected": False
+            "selected": sol_status == "absent"
         })
 
     disagreement = False
@@ -992,6 +1011,11 @@ def resolve_short_answer(solution_text, table_values, question_text="", pages=No
         source = "solution"
         status = "unreadable"
         needs_review = True
+    elif table_ans:
+        final_answer = table_ans
+        source = "answer_table"
+        status = "found"
+        needs_review = False
     else:
         final_answer = None
         source = None
