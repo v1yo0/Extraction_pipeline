@@ -126,9 +126,26 @@ python -B -m Extraction_pipeline.run_pipeline "Data/DeThi/DeToan.pdf" `
   --profile
 ```
 
+### Chạy hàng loạt cả cây `Data`:
+
+```powershell
+python -B -m Extraction_pipeline.run_pipeline "Data" `
+  --output "output/batch" `
+  --mode ocr `
+  --model "qwen3.5:4b" `
+  --llm-concurrency 1 `
+  --profile
+```
+
+Lệnh tìm PDF đệ quy trong `NoSolutionTest/2025`, `NoSolutionTest/2026`, `SolutionTest/2025`, `SolutionTest/2026` và các thư mục con khác nếu có. Trên Kaggle, dùng đường dẫn thật của `Data` bên dưới `/kaggle/input/<tên-dataset>/.../Data`; notebook `qwen3-5-4b.ipynb` tự tìm cây chứa cả `NoSolutionTest` và `SolutionTest` khi Kaggle thêm thư mục cha.
+
+Mỗi PDF có thư mục output riêng, giữ cây con tương ứng, ví dụ `output/batch/NoSolutionTest/2025/<tên-pdf>-<hash>/`. Nếu một PDF lỗi, pipeline ghi `run_failure.json` và `questions.json=[]` trong thư mục của file đó, cập nhật `output/batch/batch_summary.json`, rồi chạy PDF kế tiếp. Báo cáo được ghi lại sau từng file, gồm đường dẫn nguồn, output, trạng thái và lỗi. Mã thoát của cả batch là `1` nếu có ít nhất một file lỗi, nhưng lỗi không làm dừng các file còn lại.
+
+Chạy lại cùng lệnh và cùng thư mục output để tiếp tục: PDF đã hoàn tất được bỏ qua; PDF lỗi hoặc dở dang được thử lại trong thư mục `-attempt-2`, `-attempt-3`, ... mà không ghi đè artifact cũ. Bản PDF thô thành công vẫn là bản nháp cho đến khi qua cổng duyệt nguồn.
+
 ### Giải thích các tham số CLI:
 
-- `--output`: Thư mục lưu kết quả. Mỗi lượt chạy nên chỉ định một thư mục mới (không ghi đè).
+- `--output`: Thư mục lưu kết quả. Với một PDF, dùng thư mục mới; với batch, có thể dùng lại cùng thư mục để tiếp tục.
 - `--mode`: Phương thức đọc của MinerU: `ocr` (mặc định), `auto` hoặc `txt`.
 - `--mineru-tier`: Mức chất lượng MinerU: `basic` (mặc định cho OCR), `standard` hoặc `flash`.
 - `--qwen-model`: Tên mô hình Qwen trên Ollama (mặc định: `qwen3.5:4b`).

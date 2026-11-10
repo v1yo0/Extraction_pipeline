@@ -1338,15 +1338,65 @@ def main():
                 path = Path(review_metadata[key])
                 review_metadata[key] = str((metadata_path.parent / path).resolve())
 
-    files = sorted(args.input.rglob('*.pdf')) if args.input.is_dir() else [args.input]
+    batch = args.input.is_dir()
+    if batch and args.candidate_file:
+        parser.error('--candidate-file requires a single PDF input')
+    files = (sorted((path for path in args.input.rglob('*')
+                     if path.is_file() and path.suffix.lower() == '.pdf'),
+                    key=lambda path: path.relative_to(args.input).as_posix().casefold())
+             if batch else [args.input])
     if not files:
         parser.error('No PDF files found')
 
     results = []
-    for pdf in files:
-        dest = args.output / (pdf.stem + '-' + sha256(pdf)[:10]) if args.input.is_dir() else args.output
-        fresh_dest = not dest.exists() or not any(dest.iterdir())
+    if batch:
+        args.output.mkdir(parents=True, exist_ok=True)
+        results = [
+            {'source_file': path.relative_to(args.input).as_posix(), 'status': 'pending'}
+            for path in files
+        ]
+        write_json_atomic(args.output / 'batch_summary.json', results)
+    for index, pdf in enumerate(files):
+        relative = pdf.relative_to(args.input) if batch else Path(pdf.name)
+        source_file = relative.as_posix()
+        source_hash = None
+        dest = None
+        fresh_dest = False
         try:
+            source_hash = sha256(pdf)
+            if batch:
+                base_dest = args.output / relative.parent / (pdf.stem + '-' + source_hash[:10])
+                attempt = 1
+                completed = None
+                while True:
+                    dest = (base_dest if attempt == 1 else
+                            base_dest.with_name(f'{base_dest.name}-attempt-{attempt}'))
+                    if not dest.exists() or (dest.is_dir() and not any(dest.iterdir())):
+                        break
+                    manifest_path = dest / 'manifest.json'
+                    if dest.is_dir() and manifest_path.is_file() and (dest / 'questions.json').is_file():
+                        try:
+                            previous = json.loads(manifest_path.read_text(encoding='utf-8'))
+                        except (OSError, ValueError):
+                            previous = None
+                        if (isinstance(previous, dict)
+                                and previous.get('execution_status') == 'completed'
+                                and previous.get('source_sha256') == source_hash):
+                            completed = previous
+                            break
+                    attempt += 1
+                if completed is not None:
+                    results[index] = {
+                        'source_file': source_file, 'source_sha256': source_hash,
+                        'output_dir': str(dest), 'status': 'skipped',
+                        'publication_ready': completed.get('publication_ready') is True,
+                    }
+                    print(f'[{index + 1}/{len(files)}] Already completed: {source_file}', flush=True)
+                    continue
+            else:
+                dest = args.output
+            fresh_dest = not dest.exists() or not any(dest.iterdir())
+            print(f'[{index + 1}/{len(files)}] Processing: {source_file}', flush=True)
             data = process_single_pdf(
                 pdf, dest, mode=args.mode, mineru_exe=args.mineru_exe,
                 mineru_tier=args.mineru_tier,
@@ -1358,35 +1408,57 @@ def main():
                 profile=args.profile,
                 llm_concurrency=args.llm_concurrency,
             )
-            results.append(data['quality'])
+            if batch:
+                results[index] = {
+                    'source_file': source_file, 'source_sha256': source_hash,
+                    'output_dir': str(dest), 'status': 'completed',
+                    'publication_ready': data['quality'].get('publication_ready') is True,
+                    'questions_needing_review': data['quality'].get('questions_needing_review'),
+                }
+            else:
+                results.append(data['quality'])
         except Exception as exc:
-            if fresh_dest and dest.is_dir():
+            failure = {
+                'source_file': source_file, 'source_sha256': source_hash,
+                'status': 'failed', 'error_type': type(exc).__name__,
+                'error': str(exc),
+            }
+            if batch and dest is None:
+                # A damaged or unreadable PDF can fail before its content hash exists.
+                path_hash = hashlib.sha256(source_file.encode('utf-8')).hexdigest()[:10]
+                base_dest = args.output / relative.parent / (pdf.stem + '-unreadable-' + path_hash)
+                dest = base_dest
+                attempt = 2
+                while dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
+                    dest = base_dest.with_name(f'{base_dest.name}-attempt-{attempt}')
+                    attempt += 1
+                fresh_dest = True
+            if dest is not None:
+                failure['output_dir'] = str(dest)
+            if fresh_dest and dest is not None:
+                dest.mkdir(parents=True, exist_ok=True)
                 write_json_atomic(dest / 'questions.json', [])
                 for stale in ('candidate_questions.json', 'provenance.jsonl', 'quality.json', 'manifest.json'):
                     path = dest / stale
                     if path.is_file():
                         path.unlink()
-                write_json_atomic(dest / 'run_failure.json', {
-                    'source_file': str(pdf), 'source_sha256': sha256(pdf),
-                    'status': 'failed', 'error_type': type(exc).__name__,
-                    'error': str(exc),
-                })
-            if not args.input.is_dir():
+                write_json_atomic(dest / 'run_failure.json', failure)
+            if not batch:
                 raise
-            failure = {
-                'source_file': str(pdf), 'source_sha256': sha256(pdf),
-                'status': 'failed', 'error_type': type(exc).__name__,
-                'error': str(exc),
-            }
-            results.append(failure)
-            print(f'Failed {pdf}: {type(exc).__name__}: {exc}', flush=True)
-            continue
+            results[index] = failure
+            print(f'[{index + 1}/{len(files)}] Failed {source_file}: {type(exc).__name__}: {exc}', flush=True)
+        finally:
+            if batch:
+                write_json_atomic(args.output / 'batch_summary.json', results)
 
-    if args.input.is_dir():
-        args.output.mkdir(parents=True, exist_ok=True)
-        (args.output / 'batch_summary.json').write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding='utf-8')
+    if batch:
+        counts = {status: sum(item['status'] == status for item in results)
+                  for status in ('completed', 'skipped', 'failed', 'pending')}
+        print(f"Batch complete: {counts['completed']} completed, {counts['skipped']} skipped, "
+              f"{counts['failed']} failed, {counts['pending']} pending. "
+              f"Summary: {args.output / 'batch_summary.json'}", flush=True)
 
-    if any('error' in r for r in results) or (args.strict and any(not r.get('publication_ready') for r in results)):
+    if any(r.get('status') == 'failed' or 'error' in r for r in results) or (args.strict and any(not r.get('publication_ready') for r in results)):
         return 1
     return 0
 

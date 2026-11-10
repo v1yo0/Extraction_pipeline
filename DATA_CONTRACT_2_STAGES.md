@@ -24,3 +24,7 @@ Qwen nhận **chỉ văn bản** từ MinerU và đoạn văn xuôi tham chiếu
 - `manifest.json`, `quality.json`: tính toàn vẹn và chất lượng của run. `profile.json` chỉ được tạo khi bật `--profile` và không nằm trong `manifest.artifact_sha256`.
 
 `question_reviews` không sửa trực tiếp raw run hoặc âm thầm thay snapshot/diff của model. Sửa tay cần một candidate riêng và giữ cảnh báo validator để reviewer xử lý tường minh.
+
+## Chạy nhiều PDF
+
+Khi đầu vào CLI là thư mục, pipeline tìm PDF đệ quy và giữ đường dẫn tương đối của từng file dưới thư mục output. Lỗi của một PDF chỉ làm lượt đó thất bại: thư mục của file lỗi ghi `run_failure.json` và `questions.json=[]`, còn các PDF tiếp theo vẫn được xử lý. `batch_summary.json` ở thư mục output gốc được cập nhật sau từng file với trạng thái `pending`, `completed`, `failed` hoặc `skipped`. Mã thoát cuối batch là `1` nếu có file lỗi. Chạy lại cùng output bỏ qua file đã có manifest hoàn tất và thử lại file lỗi trong thư mục attempt mới, không ghi đè artifact cũ.
