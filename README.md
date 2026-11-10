@@ -143,8 +143,6 @@ Mỗi PDF có thư mục output riêng, giữ cây con tương ứng, ví dụ `
 
 Chạy lại cùng lệnh và cùng thư mục output để tiếp tục: PDF đã hoàn tất được bỏ qua; PDF lỗi hoặc dở dang được thử lại trong thư mục `-attempt-2`, `-attempt-3`, ... mà không ghi đè artifact cũ. Bản PDF thô thành công vẫn là bản nháp cho đến khi qua cổng duyệt nguồn.
 
-Trong notebook Kaggle, sau khi batch kết thúc, cell cuối tạo `batch-artifacts.zip` chứa toàn bộ thư mục output: kết quả từng PDF (kể cả artifact lỗi), `batch_summary.json` và `batch_failures.json`. Notebook hiển thị một link để tải tất cả trong một lần.
-
 ### Giải thích các tham số CLI:
 
 - `--output`: Thư mục lưu kết quả. Với một PDF, dùng thư mục mới; với batch, có thể dùng lại cùng thư mục để tiếp tục.
