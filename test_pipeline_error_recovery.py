@@ -92,7 +92,7 @@ def test_draft_questions_are_exported_without_publication(tmp_path):
     final = {
         'id': 'q1', 'type': 'multiple_choice', 'question': 'Câu hỏi?',
         'options': ['A. 1', 'B. 2', 'C. 3', 'D. 4'], 'answer': '',
-        'solution': '', 'topic': '', 'cognitive_level': 'nhận biết',
+        'solution': [], 'topic': '', 'cognitive_level': 'nhận biết',
         'images': [],
     }
     (output / 'candidate_questions.json').write_text(json.dumps({

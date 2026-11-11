@@ -141,8 +141,13 @@ def check_output(output_dir, project_root, manifest_override=None, source_path=N
         original = candidate_by_id.get(row['id'])
         if original is None:
             issue('final_id_without_candidate', id=row['id'])
-        elif any(row.get(key) != original.get(key) for key in ('type', 'question', 'solution', 'cognitive_level')) or row.get('topic') != (original.get('topic') or ''):
+        elif (any(row.get(key) != original.get(key) for key in ('type', 'question', 'cognitive_level'))
+              or row.get('solution') != ([original.get('solution')] if original.get('solution') else [])
+              or row.get('topic') != (original.get('topic') or '')):
             issue('final_candidate_content_mismatch', id=row['id'])
+        if not isinstance(row.get('solution'), list) or any(
+                not isinstance(item, str) or not item for item in row['solution']):
+            issue('invalid_solution', id=row['id'])
         if original is not None:
             answer = original.get('answer')
             if original.get('type') == 'true_false':
@@ -154,11 +159,15 @@ def check_output(output_dir, project_root, manifest_override=None, source_path=N
             if row.get('answer') != expected_answer:
                 issue('final_candidate_content_mismatch', id=row['id'], field='answer')
         for asset in row.get('images', []):
-            if not isinstance(asset, str):
+            if (not isinstance(asset, dict) or set(asset) != {'img_url', 'description'}
+                    or not isinstance(asset.get('img_url'), str)
+                    or not isinstance(asset.get('description'), str)
+                    or not asset['description'].strip()):
                 issue('invalid_asset_path', id=row['id'])
                 continue
-            target = (output / asset).resolve()
-            if not target.is_relative_to(output):
+            path = asset['img_url']
+            target = (output / path).resolve()
+            if not target.is_relative_to(output / 'images'):
                 issue('asset_outside_output', id=row['id'], asset=asset)
             elif not target.is_file():
                 issue('missing_asset', id=row['id'], asset=asset)

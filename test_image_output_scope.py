@@ -40,11 +40,18 @@ def test_images_contains_only_assets_used_by_questions(tmp_path):
         'answer_key.png', 'figure.png', 'figure_copy.png', 'option.png',
         'option_p1_q01_A.png', 'solution_only.png'
     ]
-    assert sorted(serialize_final(questions[0], directory=tmp_path)['images']) == [
-        'images/figure.png', 'images/option.png', 'images/solution_only.png'
+    assert sorted(serialize_final(questions[0], directory=tmp_path)['images'],
+                  key=lambda image: image['img_url']) == [
+        {'img_url': 'images/figure.png', 'description': 'Hình minh họa trong câu hỏi.'},
+        {'img_url': 'images/option.png', 'description': 'Hình minh họa trong câu hỏi.'},
+        {'img_url': 'images/solution_only.png', 'description': 'Hình minh họa trong lời giải.'},
     ]
     assert questions[1]['question'] == 'Xem ![](images/figure.png)'
-    assert serialize_final(questions[1], directory=tmp_path)['images'] == ['images/figure.png']
+    assert serialize_final(questions[1], directory=tmp_path)['images'] == [
+        {'img_url': 'images/figure.png', 'description': 'Hình minh họa trong câu hỏi.'}]
+    assert serialize_final(questions[0], directory=tmp_path)['solution'] == [
+        'Xem ![](images/solution_only.png)']
+    assert serialize_final(questions[1], directory=tmp_path)['solution'] == []
     assert '![](rawimg/option_p1_q01_A.png)' in questions[0]['choices']['A']
     assert '![](images/solution_only.png)' in questions[0]['solution']
     assert '![](rawimg/answer_key.png)' in (tmp_path / 'source.md').read_text(encoding='utf-8')

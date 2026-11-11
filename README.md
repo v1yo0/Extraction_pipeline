@@ -28,10 +28,10 @@ Tệp `questions.json` là dữ liệu 9 trường của pipeline (`FINAL_KEYS`)
 | `question` | `string` | Nội dung câu hỏi/đề bài hoàn chỉnh (giữ nguyên LaTeX, công thức toán và liên kết ảnh Markdown nếu có). |
 | `options` | `array[string]` | Danh sách các phương án/mệnh đề: dạng `["A. ...", "B. ...", "C. ...", "D. ..."]` cho trắc nghiệm; `["a) ...", "b) ...", "c) ...", "d) ..."]` cho đúng/sai; hoặc `[]` cho câu trả lời ngắn. |
 | `answer` | `string` \| `object` | Đáp án chính thức: ký tự `A`/`B`/`C`/`D` cho trắc nghiệm; object `{ "a": "Đúng", "b": "Sai", ... }` cho đúng/sai; chuỗi giá trị số cho câu trả lời ngắn. |
-| `solution` | `string` | Lời giải chi tiết đi kèm đề bài; chuỗi rỗng `""` khi nguồn không có lời giải. |
+| `solution` | `array[string]` | Lời giải được giữ nguyên trong một phần tử; `[]` khi nguồn không có lời giải. |
 | `topic` | `string` | Chuyên đề toán học theo chuẩn chương trình GDPT 2018 (ví dụ: *Phương pháp tọa độ trong không gian*, *Nguyên hàm và tích phân*, *Vecto trong không gian*,...). |
 | `cognitive_level` | `string` | Mức độ nhận thức chuẩn 4 bậc sư phạm: `nhận biết`, `thông hiểu`, `vận dụng`, hoặc `vận dụng cao`. |
-| `images` | `array[string]` | Danh sách đường dẫn tương đối tới các tệp ảnh đính kèm trong thư mục `images/` phục vụ câu hỏi. |
+| `images` | `array[object]` | Mỗi ảnh có đúng hai trường: `{"img_url": "images/ten-anh.png", "description": "Mô tả bằng tiếng Việt"}`. Khi nguồn không có chú thích ảnh, mô tả nêu vai trò của ảnh trong câu hỏi hoặc lời giải. |
 
 ---
 

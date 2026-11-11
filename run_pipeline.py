@@ -292,10 +292,10 @@ def serialize_final(q, pdf_path=None, directory=None):
       3. question: string
       4. options: array of formatted options
       5. answer: str (A-D) | dict ({a: Đúng, ...}) | str (short answer)
-      6. solution: string
+      6. solution: array of solution text (empty when no solution exists)
       7. topic: string
       8. cognitive_level: 'nhận biết' | 'thông hiểu' | 'vận dụng' | 'vận dụng cao'
-      9. images: array of existing relative image paths
+      9. images: array of {img_url, description} objects
     """
     global_id = make_global_id(pdf_path, q.get('part', 1), q.get('question_number', 1)) if pdf_path else q.get('id', '')
     q_type = q.get('type', 'multiple_choice')
@@ -332,14 +332,26 @@ def serialize_final(q, pdf_path=None, directory=None):
 
     all_imgs = list(dict.fromkeys(q.get('question_images', []) + q.get('solution_images', [])))
     valid_imgs = []
+    images_root = (Path(directory) / 'images').resolve() if directory else None
     if directory:
         dir_p = Path(directory)
         for img in all_imgs:
             p = (dir_p / img).resolve()
-            if p.is_file():
+            if p.is_relative_to(images_root) and p.is_file():
                 valid_imgs.append(img)
     else:
         valid_imgs = all_imgs
+
+    image_records = []
+    for img in valid_imgs:
+        if img in q.get('question_images', []):
+            description = 'Hình minh họa trong câu hỏi.'
+        else:
+            description = 'Hình minh họa trong lời giải.'
+        image_records.append({'img_url': img, 'description': description})
+
+    solution = q.get('solution', '') or ''
+    solution_items = [solution] if solution else []
 
     return {
         'id': global_id,
@@ -347,10 +359,10 @@ def serialize_final(q, pdf_path=None, directory=None):
         'question': q.get('question', ''),
         'options': options,
         'answer': ans_clean,
-        'solution': q.get('solution', '') or "",
+        'solution': solution_items,
         'topic': q.get('topic') or "",
         'cognitive_level': cog_level,
-        'images': valid_imgs
+        'images': image_records
     }
 
 

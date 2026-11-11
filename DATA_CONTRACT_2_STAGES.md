@@ -17,7 +17,7 @@ Qwen nhận **chỉ văn bản** từ MinerU và đoạn văn xuôi tham chiếu
 ## Artifact và phát hành
 
 - `candidate_questions.json`: dữ liệu câu hỏi, `snapshots.stage1_mineru`, `snapshots.stage2_qwen`, `diffs.stage1_to_stage2` và cảnh báo; chỉ tạo khi run thành công.
-- `questions.json`: run thành công xuất đủ câu hỏi theo schema 9 trường, kể cả khi chưa duyệt nguồn; `manifest.json` đánh dấu `draft_export=true` và `publication_ready=false` cho bản cần rà soát. Khi lỗi stage, file giữ `[]`.
+- `questions.json`: run thành công xuất đủ câu hỏi theo schema 9 trường, kể cả khi chưa duyệt nguồn. `solution` là mảng chuỗi (`[]` nếu không có lời giải); `images` là mảng object, mỗi object chỉ có `img_url` và `description` tiếng Việt. Candidate vẫn giữ `solution` dạng chuỗi cho các stage xử lý. `manifest.json` đánh dấu `draft_export=true` và `publication_ready=false` cho bản cần rà soát. Khi lỗi stage, file giữ `[]`.
 - `audit.json`: kiểm tra hiệu đính Qwen, bất biến nội dung và cảnh báo từng câu.
 - `provenance.jsonl`: trang, block ID, span, chứng cứ đáp án và hash canonical của hai snapshot.
 - `source.md`, `blocks.json`, `spans.json`, `extraction_audit.json`, `images/`: artifact nguồn từ MinerU.
