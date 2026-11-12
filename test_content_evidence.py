@@ -6,7 +6,7 @@ from Extraction_pipeline.qwen_corrector import repair_prose_from_native, build_c
  ('Tính log(7a).','Hàm số mũ, logarit'),
  (r'Tính $\int_0^3 f(x)dx$.','Nguyên hàm và tích phân'),
  ('Tìm nghiệm phương trình sin x = 1.','Lượng giác'),
- ('Tính tứ phân vị thứ ba.','Các số đặc trưng của mẫu số liệu ghép nhóm'),
+ ('Tính tứ phân vị thứ ba.',None),
  ('Tính tích phân của hàm logarit.',None),
  ('Cho điểm trong không gian.',None),
 ])
@@ -24,7 +24,10 @@ def test_new_solution_givens_are_reviewed_not_solved():
  assert not cross_field_issues({'question':'Có 90 ha đất.', 'solution':'Tính được $x=25$.'})
 
 def test_classifier_receives_domain_definitions():
- assert 'không phải mọi bài' in build_classification_prompt({'question':'Một bài toán chưa xác định chủ đề'})
+ prompt = build_classification_prompt({'question':'Một bài toán chưa xác định chủ đề'})
+ assert 'Quy hoạch tuyến tính' in prompt
+ assert 'Thống kê mô tả' in prompt
+ assert 'không theo kỹ thuật phụ' in prompt
 
 def test_spatial_setting_overrides_incidental_system():
  from Extraction_pipeline.content_evidence import topic_from_question
@@ -42,6 +45,20 @@ def test_direct_reading_is_not_all_graph_tasks():
  assert direct_reading_bloom(q)=='Thông hiểu'
  q['question']='Cho bảng biến thiên. Tính tổng hai điểm cực đại.'
  assert direct_reading_bloom(q) is None
+
+
+def test_grouped_statistics_requires_grouped_data():
+ from Extraction_pipeline.content_evidence import explicit_topic
+ assert explicit_topic('Tính trung vị của mẫu số liệu ghép nhóm.') == 'Các số đặc trưng của mẫu số liệu ghép nhóm'
+ assert explicit_topic('Tính trung vị của mẫu số liệu chưa ghép nhóm.') is None
+
+
+def test_research_taxonomy_has_all_24_topics():
+ from Extraction_pipeline.classification_rules import TOPIC_DEFINITIONS, COGNITIVE_LEVEL_RULES
+ from Extraction_pipeline.latex_sanitizer import PROJECT_METADATA_TOPICS
+ assert len(TOPIC_DEFINITIONS) == 24
+ assert PROJECT_METADATA_TOPICS == list(TOPIC_DEFINITIONS)
+ assert set(COGNITIVE_LEVEL_RULES) == {'Nhận biết', 'Thông hiểu', 'Vận dụng', 'Vận dụng cao'}
 
 def test_grounded_phrase_repair_survives_changed_math_layout():
  from Extraction_pipeline.qwen_corrector import preserve_source_structure

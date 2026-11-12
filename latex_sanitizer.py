@@ -4,6 +4,7 @@ Reference: HUONG_DAN_CAI_TIEN_TOAN_BO_DATA.md (Section 9, 19.6, 20.2, 20.3, 20.7
 """
 import re
 import unicodedata
+from .classification_rules import TOPIC_DEFINITIONS
 from .math_structure import (
     is_display_math,
     pull_negative_sign_into_math,
@@ -13,20 +14,8 @@ from .math_structure import (
     check_math_invariants
 )
 
-OFFICIAL_10_TOPICS = [
-    'Logic, sơ đồ cây', 'Hàm số mũ, logarit', 'Hình học không gian',
-    'Cấp số cộng, cấp số nhân', 'Các số đặc trưng của mẫu số liệu ghép nhóm',
-    'Ứng dụng đạo hàm khảo sát hàm số', 'Nguyên hàm và tích phân',
-    'Vecto trong không gian', 'Phương pháp tọa độ trong không gian',
-    'Xác suất có điều kiện',
-]
-
-# Danh mục nhãn chuyên đề mở rộng phục vụ metadata dự án theo quyết định điều phối (work/round10_part3_step32_plan.md)
-PROJECT_METADATA_TOPICS = OFFICIAL_10_TOPICS + [
-    'Hệ phương trình bậc nhất nhiều ẩn',
-    'Lượng giác',
-    'Xác suất',
-]
+# Danh mục nhãn theo bảng quy định của nghiên cứu.
+PROJECT_METADATA_TOPICS = list(TOPIC_DEFINITIONS)
 BLOOM_MAP = {'NB': 'Nhận biết', 'TH': 'Thông hiểu', 'VD': 'Vận dụng', 'VDC': 'Vận dụng cao'}
 MATH = re.compile(r'(?<!\\)\$\$(.*?)\$\$|\\\[(.*?)\\\]|\\\((.*?)\\\)|(?<![\\$])\$(?!\$)((?:\\.|[^$])*?)(?<!\\)\$(?!\$)', re.S)
 

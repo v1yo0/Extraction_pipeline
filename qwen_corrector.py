@@ -12,8 +12,9 @@ import urllib.request
 import unicodedata
 from typing import Dict, List, Tuple, Any, Set, Optional
 from Extraction_pipeline.latex_sanitizer import PROJECT_METADATA_TOPICS, BLOOM_MAP
+from Extraction_pipeline.classification_rules import COGNITIVE_LEVEL_RULES
 from Extraction_pipeline.content_evidence import (TOPIC_DEFINITIONS, explicit_topic,
-    cross_field_issues, topic_from_question, direct_reading_bloom)
+    cross_field_issues, topic_from_question)
 from Extraction_pipeline.source_fidelity import align_prose_to_pdf, repair_visible_prose, native_plain_stem
 from Extraction_pipeline.text_protection import (
     mask_math_and_decorations, loses_vietnamese_marks, safe_spacing_repair,
@@ -241,9 +242,8 @@ def build_classification_prompt(question):
     if len(solution) > 600:
         solution = solution[:300] + '\n[trích đầu/cuối lời giải]\n' + solution[-300:]
     payload = {
-        'topic_definitions': ({expected_topic: TOPIC_DEFINITIONS[expected_topic]}
-                              if expected_topic else {'Phương pháp tọa độ trong không gian':
-                                  TOPIC_DEFINITIONS['Phương pháp tọa độ trong không gian']}),
+        'topic_definitions': TOPIC_DEFINITIONS,
+        'cognitive_level_rules': COGNITIVE_LEVEL_RULES,
         'explicit_stem_topic': expected_topic,
         'type': question.get('type'),
         'question': question.get('question', ''),
@@ -255,17 +255,15 @@ def build_classification_prompt(question):
         'Bạn chỉ PHÂN LOẠI độ khó nhận thức của bài Toán, không hiệu đính OCR. '
         'Đọc yêu cầu trong đề và các thao tác toán học thực sự cần làm; bỏ qua lỗi chữ OCR. '
         'Trả JSON chỉ gồm required_skill (mã thao tác khó nhất) và topic. '
-        'Mã: recall=nhớ/nhận ra trực tiếp; direct_substitution=thay số một công thức có sẵn; '
-        'interpretation=đọc/diễn giải/biến đổi quen thuộc; multistep_application=phối hợp nhiều bước; '
-        'nonroutine_strategy=chiến lược mới hoặc tối ưu phức hợp. '
+        'Mã: recall=nhớ/nhận ra hoặc đọc trực tiếp dữ kiện rõ; '
+        'direct_substitution=thay trực tiếp vào công thức cơ bản; '
+        'interpretation=giải thích, diễn giải hoặc biến đổi quen thuộc; '
+        'multistep_application=chọn phương pháp quen thuộc cho bối cảnh cụ thể, lập mô hình hoặc phối hợp nhiều kiến thức; '
+        'nonroutine_strategy=chiến lược không trực tiếp, cấu trúc ẩn hoặc nhiều ràng buộc phức tạp. '
         'Hai mã đầu là Nhận biết, ba mã sau lần lượt Thông hiểu, Vận dụng, Vận dụng cao.\n'
-        'Nhận biết: nhận ra định nghĩa/hệ số hoặc thay số trực tiếp một công thức; '
-        'ví dụ nghiệm lượng giác cơ bản, số hạng cấp số, tính chất logarit, tuyến tính tích phân. '
-        'Thông hiểu: diễn giải bảng/đồ thị, biến đổi quen thuộc như chia đa thức tìm tiệm cận. '
-        'Vận dụng: tự chọn và phối hợp nhiều bước, lập hàm chi phí rồi tối ưu, '
-        'đạo hàm quãng đường rồi giải bất phương trình thời gian, xác suất qua nhiều lần chọn. '
-        'Vận dụng cao: tìm chiến lược không hiển nhiên, tối ưu cấu hình hình học với nhiều ràng buộc. '
-        'Không nâng mức vì lời giải dài, có phân số, đạo hàm hoặc tích phân. '
+        'Không suy ra mức từ một từ khóa, phép toán, số bước giải, độ dài lời giải hoặc dạng câu. '
+        'Đọc toàn bộ dữ kiện và xác định thao tác giải thực sự cần thiết. '
+        'Chọn topic theo trọng tâm kiến thức của câu, không theo kỹ thuật phụ trong lời giải. '
         'Câu đúng-sai: đọc ĐỦ a,b,c,d; chọn thao tác khó nhất trong bốn ý. '
         'Lời giải chỉ là tham khảo: phân loại yêu cầu ĐỀ, không đánh giá đáp án đúng sai. '
         'Cấu trúc tài liệu tham khảo: 12+4+6=22 câu, 34 lệnh hỏi. '
@@ -3506,14 +3504,8 @@ def correct_question(
     schema_ok, schema_issues = validate_candidate_schema(candidate, qtype, orig_question=original)
     classification_evidence = dict(original, question=candidate.get('corrected_question', ''),
                                    solution=candidate.get('corrected_solution', ''))
-    reading_level = direct_reading_bloom(classification_evidence)
-    model_level = candidate.get('cognitive_level')
-    if reading_level:
-        candidate['cognitive_level'] = reading_level
     evidence_topic = topic_from_question(classification_evidence)
     model_topic = candidate.get('topic')
-    if evidence_topic and model_topic != evidence_topic:
-        candidate['topic'] = evidence_topic
     labels = fused_labels(candidate)
     if not schema_ok:
         raise ValueError(f"Qwen schema invalid for {original.get('id')}: {schema_issues}")
@@ -3544,12 +3536,10 @@ def correct_question(
     final.setdefault('provenance', {})['classification'] = dict(labels, model=model,
                                                                source=classification_source)
     final['provenance']['bloom_source'] = classification_source
-    if reading_level:
-        final['provenance']['bloom_source'] = 'direct_reading_evidence'
-        final['provenance']['classification']['model_bloom'] = model_level
     if evidence_topic and model_topic != evidence_topic:
         final['provenance']['classification']['model_topic'] = model_topic
-        final['provenance']['classification']['topic_source'] = 'explicit_stem_evidence'
+        final['review_issues'] = sorted(set(final.get('review_issues', []) +
+                                            ['topic_conflicts_with_stem:' + evidence_topic]))
     if bloom_floor_applied:
         final['provenance']['bloom_floor_applied'] = bloom_floor_applied
     final['provenance']['qwen_corrected'] = True

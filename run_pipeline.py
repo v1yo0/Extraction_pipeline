@@ -506,18 +506,11 @@ def refresh_missing_mc_answers_from_source(questions):
 
 def topic_evidence_issues(question, topic):
     """Flag only strong, visible conflicts between the stem and Qwen's topic."""
-    text = question.lower()
-    expected = None
-    if '\\int' in text or 'tích phân' in text or 'nguyên hàm' in text:
-        expected = 'Nguyên hàm và tích phân'
-    elif 'cấp số cộng' in text or 'cấp số nhân' in text:
-        expected = 'Cấp số cộng, cấp số nhân'
-    elif 'tứ phân vị' in text or 'trung vị' in text or 'mẫu số liệu' in text:
-        expected = 'Các số đặc trưng của mẫu số liệu ghép nhóm'
-    elif 'tiệm cận' in text:
-        expected = 'Ứng dụng đạo hàm khảo sát hàm số'
-    elif 'xác suất' in text and topic not in ('Xác suất', 'Xác suất có điều kiện', 'Logic, sơ đồ cây'):
-        expected = 'Xác suất'
+    try:
+        from .content_evidence import explicit_topic
+    except ImportError:
+        from content_evidence import explicit_topic
+    expected = explicit_topic(question)
     return [f'topic_conflicts_with_stem:{expected}'] if expected and topic != expected else []
 
 

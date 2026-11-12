@@ -29,7 +29,7 @@ Tệp `questions.json` là dữ liệu 9 trường của pipeline (`FINAL_KEYS`)
 | `options` | `array[string]` | Danh sách các phương án/mệnh đề: dạng `["A. ...", "B. ...", "C. ...", "D. ..."]` cho trắc nghiệm; `["a) ...", "b) ...", "c) ...", "d) ..."]` cho đúng/sai; hoặc `[]` cho câu trả lời ngắn. |
 | `answer` | `string` \| `object` | Đáp án chính thức: ký tự `A`/`B`/`C`/`D` cho trắc nghiệm; object `{ "a": "Đúng", "b": "Sai", ... }` cho đúng/sai; chuỗi giá trị số cho câu trả lời ngắn. |
 | `solution` | `array[string]` | Lời giải được giữ nguyên trong một phần tử; `[]` khi nguồn không có lời giải. |
-| `topic` | `string` | Chuyên đề toán học theo chuẩn chương trình GDPT 2018 (ví dụ: *Phương pháp tọa độ trong không gian*, *Nguyên hàm và tích phân*, *Vecto trong không gian*,...). |
+| `topic` | `string` | Một trong 24 chuyên đề trong `classification_rules.py`, theo bảng quy định của nghiên cứu (ví dụ: *Phương pháp tọa độ trong không gian*, *Nguyên hàm và tích phân*, *Vectơ trong không gian*). |
 | `cognitive_level` | `string` | Mức độ nhận thức chuẩn 4 bậc sư phạm: `nhận biết`, `thông hiểu`, `vận dụng`, hoặc `vận dụng cao`. |
 | `images` | `array[object]` | Mỗi ảnh có đúng hai trường: `{"img_url": "images/ten-anh.png", "description": "Mô tả bằng tiếng Việt"}`. Khi nguồn không có chú thích ảnh, mô tả nêu vai trò của ảnh trong câu hỏi hoặc lời giải. |
 

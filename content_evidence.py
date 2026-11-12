@@ -1,35 +1,22 @@
 """Source-visible metadata evidence and cross-field consistency diagnostics."""
 import re
 from .text_protection import fold_vietnamese
+from .classification_rules import TOPIC_DEFINITIONS
 
 # Domain definitions apply to every document, not question IDs or answers.
-TOPIC_DEFINITIONS = {
- 'Logic, sơ đồ cây': 'Mệnh đề logic, phép suy luận hoặc sơ đồ cây; không phải nhãn mặc định.',
- 'Hàm số mũ, logarit': 'Lũy thừa, hàm mũ, logarit và các phương trình tương ứng.',
- 'Hình học không gian': 'Quan hệ hình học, góc, khoảng cách trong không gian.',
- 'Cấp số cộng, cấp số nhân': 'Dãy số có công sai hoặc công bội.',
- 'Các số đặc trưng của mẫu số liệu ghép nhóm': 'Bảng tần số, phân vị, trung bình, phương sai của mẫu.',
- 'Ứng dụng đạo hàm khảo sát hàm số': 'Đạo hàm, cực trị, tiệm cận, đồ thị và tối ưu hàm số.',
- 'Nguyên hàm và tích phân': 'Nguyên hàm, tích phân, diện tích và thể tích qua tích phân.',
- 'Vecto trong không gian': 'Các phép toán và tính chất vectơ.',
- 'Phương pháp tọa độ trong không gian': 'Điểm, đường thẳng, mặt phẳng, mặt cầu trong hệ tọa độ ba chiều; không phải mọi bài có đồ thị hoặc tọa độ.',
- 'Xác suất có điều kiện': 'Xác suất dưới điều kiện, Bayes, xác suất toàn phần.',
- 'Xác suất': 'Biến cố và xác suất.',
- 'Lượng giác': 'Hàm lượng giác và phương trình lượng giác.',
- 'Hệ phương trình bậc nhất nhiều ẩn': 'Hệ tuyến tính và mô hình nhiều ẩn.',
-}
-
 def explicit_topic(stem):
     text = fold_vietnamese(stem)
     matches = set()
     rules = [
       (r'\\int(?![a-z])|tich phan|nguyen ham', 'Nguyên hàm và tích phân'),
       (r'cap so cong|cap so nhan', 'Cấp số cộng, cấp số nhân'),
-      (r'tu phan vi|trung vi|mau so lieu', 'Các số đặc trưng của mẫu số liệu ghép nhóm'),
-      (r'tiem can|bang bien thien', 'Ứng dụng đạo hàm khảo sát hàm số'),
+      (r'ghep nhom', 'Các số đặc trưng của mẫu số liệu ghép nhóm'),
+      (r'tiem can|bang bien thien', 'Đạo hàm và ứng dụng khảo sát hàm số'),
       (r'\blog\b|\\log\b|logarit', 'Hàm số mũ, logarit'),
     ]
     for pattern, topic in rules:
+        if topic == 'Các số đặc trưng của mẫu số liệu ghép nhóm' and re.search(r'chua(?: duoc)? ghep nhom', text):
+            continue
         if re.search(pattern,text): matches.add(topic)
     if 'phuong trinh' in text and re.search(r'\b(?:cos|sin|tan|cot)\b',text):
         matches.add('Lượng giác')
@@ -40,7 +27,7 @@ def topic_from_question(question):
     stem = question.get('question', '')
     text = fold_vietnamese(stem)
     solution = question.get('solution', '')
-    if re.search(r'\boxyz\b', text) and (
+    if re.search(r'\boxyz\b', text) and not re.search(r'vecto|\\vec\b', text) and (
             re.search(r'\b[xyz]\s*(?:\^|[+\-=])', text) or
             re.search(r'\([^()]*;[^()]*;[^()]*\)', text)):
         return 'Phương pháp tọa độ trong không gian'

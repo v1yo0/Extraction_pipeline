@@ -820,3 +820,13 @@ def test_no_solution_forced_split_uses_stem_request(monkeypatch):
 def test_obvious_topic_conflict_is_flagged_without_relabeling():
     issues = topic_evidence_issues('Tính $\\int_0^1 f(x)\\,dx$.', 'Hàm số mũ, logarit')
     assert issues == ['topic_conflicts_with_stem:Nguyên hàm và tích phân']
+
+
+def test_model_classification_is_reviewed_instead_of_keyword_overwritten():
+    q = sample_question()
+    q['question'] = 'Tính $\\int_0^1 f(x)\\,dx$.'
+    candidate = response(q, topic='Hàm số mũ, logarit', cognitive_level='Vận dụng')
+    result, _ = correct_question(q, mock_response=candidate)
+    assert result['topic'] == 'Hàm số mũ, logarit'
+    assert result['bloom'] == 'Vận dụng'
+    assert 'topic_conflicts_with_stem:Nguyên hàm và tích phân' in result['review_issues']
