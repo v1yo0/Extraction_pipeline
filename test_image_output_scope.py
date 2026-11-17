@@ -1,5 +1,8 @@
 import json
+from base64 import b64decode
+from io import StringIO
 
+from Extraction_pipeline import qwen_corrector, run_pipeline
 from Extraction_pipeline.run_pipeline import separate_source_images, serialize_final
 
 
@@ -56,3 +59,40 @@ def test_images_contains_only_assets_used_by_questions(tmp_path):
     assert '![](images/solution_only.png)' in questions[0]['solution']
     assert '![](rawimg/answer_key.png)' in (tmp_path / 'source.md').read_text(encoding='utf-8')
     assert json.loads((tmp_path / 'blocks.json').read_text(encoding='utf-8'))[1]['asset'] == 'rawimg/answer_key.png'
+
+
+def test_image_descriptions_survive_candidate_export(tmp_path, monkeypatch, capsys):
+    images = tmp_path / 'images'
+    images.mkdir()
+    (images / 'figure.png').write_bytes(b'figure bytes')
+    (images / 'duplicate.png').write_bytes(b'figure bytes')
+    (images / 'solution.png').write_bytes(b'solution bytes')
+    questions = [
+        {'question': '![](images/duplicate.png)', 'solution': '![](images/solution.png)',
+         'bloom': 'nhận biết'},
+        {'question': '![](images/figure.png)', 'bloom': 'nhận biết'},
+    ]
+    requests = []
+
+    def fake_ollama(request, timeout):
+        payload = json.loads(request.data)
+        requests.append(b64decode(payload['images'][0]))
+        description = 'Đồ thị trên hệ trục tọa độ.' if len(requests) == 1 else ''
+        return StringIO(json.dumps({'response': json.dumps({'description': description})}))
+
+    monkeypatch.setattr(qwen_corrector.urllib.request, 'urlopen', fake_ollama)
+    monkeypatch.setattr(qwen_corrector, 'require_qwen_gpu', lambda *_: None)
+    separate_source_images(tmp_path, questions)
+    run_pipeline.describe_source_images(tmp_path, questions, model='qwen3.5:4b',
+                                        base_url='http://localhost:11434', profiler=None)
+
+    assert requests == [b'figure bytes', b'solution bytes']
+    assert 'images/solution.png' in capsys.readouterr().err
+    candidate = json.loads(json.dumps(run_pipeline.serialize_candidate(questions[0])))
+    assert serialize_final(candidate, directory=tmp_path)['images'] == [
+        {'img_url': 'images/duplicate.png', 'description': 'Đồ thị trên hệ trục tọa độ.'},
+        {'img_url': 'images/solution.png', 'description': 'Hình minh họa trong lời giải.'},
+    ]
+    assert serialize_final(questions[1], directory=tmp_path)['images'] == [
+        {'img_url': 'images/duplicate.png', 'description': 'Đồ thị trên hệ trục tọa độ.'},
+    ]

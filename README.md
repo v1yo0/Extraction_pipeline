@@ -31,7 +31,7 @@ Tệp `questions.json` là dữ liệu 9 trường của pipeline (`FINAL_KEYS`)
 | `solution` | `array[string]` | Lời giải được giữ nguyên trong một phần tử; `[]` khi nguồn không có lời giải. |
 | `topic` | `string` | Một trong 24 chuyên đề trong `classification_rules.py`, theo bảng quy định của nghiên cứu (ví dụ: *Phương pháp tọa độ trong không gian*, *Nguyên hàm và tích phân*, *Vectơ trong không gian*). |
 | `cognitive_level` | `string` | Mức độ nhận thức chuẩn 4 bậc sư phạm: `nhận biết`, `thông hiểu`, `vận dụng`, hoặc `vận dụng cao`. |
-| `images` | `array[object]` | Mỗi ảnh có đúng hai trường: `{"img_url": "images/ten-anh.png", "description": "Mô tả bằng tiếng Việt"}`. Khi nguồn không có chú thích ảnh, mô tả nêu vai trò của ảnh trong câu hỏi hoặc lời giải. |
+| `images` | `array[object]` | Mỗi ảnh có `img_url` và `description` bằng tiếng Việt. Nếu Qwen không đọc được ảnh hoặc yêu cầu mô tả thất bại, pipeline dùng câu mô tả theo vị trí của ảnh. |
 
 ---
 
@@ -80,7 +80,8 @@ Tệp `questions.json` là dữ liệu 9 trường của pipeline (`FINAL_KEYS`)
    - Nếu MinerU bỏ sót trang có text layer đủ nội dung, Stage 1 giữ văn bản gốc của đúng trang làm bản phục hồi, ghi `pdf_text_fallback` và yêu cầu rà soát nguồn. Trang chỉ có ảnh vẫn chặn run khi MinerU bỏ sót. Câu dư chỉ xuất hiện trong phần lời giải được giữ làm cảnh báo, không làm mất candidate của các câu đề đã nhận diện.
 
 2. **Stage 2 (Qwen 3.5 4B):**
-   - Sử dụng `qwen3.5:4b` trên Ollama để hiệu đính **chỉ văn bản** và JSON đã trích xuất. Stage 2 không gửi ảnh cho Qwen; ảnh trong đề được MinerU trích xuất và lưu như artifact.
+   - Sử dụng `qwen3.5:4b` trên Ollama để hiệu đính văn bản và JSON đã trích xuất.
+   - Sau khi lọc và gộp ảnh trùng, gửi từng ảnh được giữ trong `images/` cho Qwen để mô tả các chi tiết nhìn rõ. Mô tả được lưu trong candidate và tái sử dụng khi xuất lại từ candidate.
    - **Source Fidelity (`source_fidelity.py`):** Đối chiếu với lớp text layer nguyên bản của file PDF. Chỉ chấp nhận các chỉnh sửa từ ngữ của Qwen khi được lớp text PDF xác thực lân cận; tuyệt đối không cho phép mô hình tự ý đảo nghĩa mệnh đề (đúng/sai, lớn/nhỏ) hoặc tự sinh nội dung mới.
    - **Phân loại nhận thức toán học riêng biệt:** Một lượt gọi riêng chỉ phục vụ phân loại `topic` và `required_skill` (ánh xạ trực tiếp sang 4 mức Bloom: *Nhận biết*, *Thông hiểu*, *Vận dụng*, *Vận dụng cao*), không yêu cầu sinh trường lý do thừa nhằm tăng tốc độ suy luận.
    - **Cơ chế chia nhỏ chunk:** Khi lời giải vượt context hoặc request bị cắt, pipeline tách yêu cầu sửa câu hỏi khỏi các `solution_chunk` độc lập. Với đề không có lời giải, request bị cắt được thử lại bằng schema chỉ gồm câu hỏi và phương án/mệnh đề; `solution` vẫn là chuỗi rỗng. Ngân sách đầu ra của request câu hỏi được tính từ chính các trường này. Chunk lỗi schema hoặc phân vùng bị hỏng làm run dừng; nghi vấn thiếu nội dung được ghi vào `review_issues` để rà soát.

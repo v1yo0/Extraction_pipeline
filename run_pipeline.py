@@ -23,7 +23,9 @@ try:
     from Extraction_pipeline.latex_sanitizer import latex_issues, text_fields
     from Extraction_pipeline.pipeline_profiler import PipelineProfiler
     from Extraction_pipeline.pdf_option_recovery import recover_incomplete_choices
-    from Extraction_pipeline.qwen_corrector import DEFAULT_QWEN_MODEL, correct_question, require_qwen_gpu, unload_qwen_model
+    from Extraction_pipeline.qwen_corrector import (
+        DEFAULT_QWEN_MODEL, correct_question, describe_image, require_qwen_gpu, unload_qwen_model,
+    )
     from Extraction_pipeline.source_fidelity import prepare_question_from_pdf
     from Extraction_pipeline.answer_resolver import resolve_multiple_choice
 except ImportError:
@@ -32,7 +34,9 @@ except ImportError:
     from latex_sanitizer import latex_issues, text_fields
     from pipeline_profiler import PipelineProfiler
     from pdf_option_recovery import recover_incomplete_choices
-    from qwen_corrector import DEFAULT_QWEN_MODEL, correct_question, require_qwen_gpu, unload_qwen_model
+    from qwen_corrector import (
+        DEFAULT_QWEN_MODEL, correct_question, describe_image, require_qwen_gpu, unload_qwen_model,
+    )
     from source_fidelity import prepare_question_from_pdf
     from answer_resolver import resolve_multiple_choice
 
@@ -252,6 +256,8 @@ def serialize_candidate(q, pdf_path=None):
         cand['diffs'] = q['diffs']
     if 'human_review' in q:
         cand['human_review'] = q['human_review']
+    if q.get('image_descriptions'):
+        cand['image_descriptions'] = q['image_descriptions']
     return cand
 
 
@@ -342,12 +348,13 @@ def serialize_final(q, pdf_path=None, directory=None):
     else:
         valid_imgs = all_imgs
 
+    descriptions = q.get('image_descriptions', {})
     image_records = []
     for img in valid_imgs:
-        if img in q.get('question_images', []):
-            description = 'Hình minh họa trong câu hỏi.'
-        else:
-            description = 'Hình minh họa trong lời giải.'
+        description = descriptions.get(img)
+        if not description:
+            description = ('Hình minh họa trong câu hỏi.' if img in q.get('question_images', [])
+                           else 'Hình minh họa trong lời giải.')
         image_records.append({'img_url': img, 'description': description})
 
     solution = q.get('solution', '') or ''
@@ -448,6 +455,30 @@ def separate_source_images(output, questions):
             if isinstance(block.get('text'), str):
                 block['text'] = block['text'].replace('](images/', '](rawimg/')
         blocks_path.write_text(json.dumps(blocks, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def describe_source_images(output, questions, *, model, base_url, profiler):
+    """Caption each retained image once and attach it to its questions."""
+    if not (output / 'images').is_dir():
+        return
+    descriptions = {}
+    for q in questions:
+        images = list(dict.fromkeys(q['question_images'] + q['solution_images']))
+        for img in images:
+            if img in descriptions:
+                continue
+            try:
+                descriptions[img] = describe_image(
+                    output / img, model=model, base_url=base_url, profiler=profiler,
+                )
+            except (OSError, RuntimeError, ValueError) as exc:
+                descriptions[img] = ''
+                print(f'Warning: Qwen image description unavailable for {img}: {exc}',
+                      file=sys.stderr, flush=True)
+        if images:
+            q['image_descriptions'] = {
+                img: descriptions[img] for img in images if descriptions[img]
+            }
 
 
 def prepare_mineru_questions_for_qwen(questions):
@@ -962,6 +993,13 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
             if any(q.get('snapshots', {}).get('stage2_qwen', {}).get('status') != 'applied'
                    for q in questions):
                 raise RuntimeError('Stage 2 incomplete')
+            separate_source_images(output, questions)
+            profiler.start_stage('stage_image_description')
+            try:
+                describe_source_images(output, questions, model=model, base_url=base_url,
+                                       profiler=profiler)
+            finally:
+                profiler.end_stage('stage_image_description')
             qwen_device = require_qwen_gpu(base_url, model)
         finally:
             stage_failed = sys.exc_info()[0] is not None
@@ -971,7 +1009,8 @@ def process_single_pdf(pdf_path, output_json_dir='output', *, mode='ocr', mineru
                 if not stage_failed:
                     raise
 
-    separate_source_images(output, questions)
+    if candidate_file:
+        separate_source_images(output, questions)
     profiler.start_stage('stage_quality_check')
     quality = apply_publication_gate(
         validate(questions, document_issues, output),

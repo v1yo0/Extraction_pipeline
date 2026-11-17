@@ -2,6 +2,7 @@
 from collections import Counter
 from difflib import SequenceMatcher
 from functools import lru_cache
+from base64 import b64encode
 import json
 from pathlib import Path
 import re
@@ -2216,6 +2217,7 @@ def call_ollama(
     return_raw=False,
     profiler=None,
     profile_meta=None,
+    image=None,
 ):
     """Invoke Ollama API with schema-constrained decoding and custom token budget."""
     payload = {
@@ -2231,6 +2233,8 @@ def call_ollama(
             'repeat_penalty': 1.15
         }
     }
+    if image is not None:
+        payload['images'] = [b64encode(image).decode('ascii')]
     if model.startswith('qwen3.5:'):
         payload['think'] = False
     req = urllib.request.Request(
@@ -2319,6 +2323,38 @@ def call_ollama(
     if return_raw:
         return data, content
     return data
+
+
+IMAGE_DESCRIPTION_SCHEMA = {
+    'type': 'object',
+    'properties': {'description': {'type': 'string'}},
+    'required': ['description'],
+    'additionalProperties': False,
+}
+
+
+def describe_image(image_path, *, model, base_url, profiler=None):
+    """Describe one source figure using its actual image bytes."""
+    prompt = (
+        'Mô tả hình trong đề Toán bằng tiếng Việt trong 1–3 câu. '
+        'Nêu loại hình và những chi tiết có thể đọc rõ, chẳng hạn tên điểm, '
+        'trục và nhãn đồ thị, hàng cột của bảng hoặc nét đứt trong hình học. '
+        'Giữ nguyên ký hiệu và số liệu nhìn rõ. Bỏ qua chi tiết khó đọc, '
+        'không suy đoán số liệu, phương trình hay quan hệ hình học. '
+        'Không giải bài và không chọn đáp án. '
+        'Nếu hình không đọc được, trả về chuỗi rỗng trong description.'
+    )
+    data = call_ollama(
+        prompt, IMAGE_DESCRIPTION_SCHEMA, model=model, base_url=base_url,
+        timeout=60, num_ctx=8192, num_predict=384, image=image_path.read_bytes(),
+        profiler=profiler, profile_meta={
+            'task_type': 'image_description', 'field_or_chunk': image_path.name,
+        },
+    )
+    description = data.get('description') if isinstance(data, dict) else None
+    if not isinstance(description, str) or not description.strip():
+        raise ValueError('Qwen returned no usable image description')
+    return description.strip()
 
 
 def call_ollama_with_length_retry(prompt, schema, model, base_url, timeout,
