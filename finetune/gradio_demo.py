@@ -28,13 +28,6 @@ TYPE_LABELS = {
     "short_answer": "Trả lời ngắn",
 }
 BASE_MODEL_ID = "Qwen/Qwen2.5-3B-Instruct"
-STANDARD_MAX_TOKENS = 4096
-M0_DEMO_MAX_TOKENS = 1024
-M0_DEMO_NOTE = (
-    "**Chế độ minh họa M0:** giới hạn lời giải ở tối đa 1024 token/câu "
-    "(M1 và M1-Aug: 4096 token/câu). Điểm M0 ở đây không phải kết quả "
-    "đánh giá chuẩn và không dùng để so sánh chính thức."
-)
 _model_cache = {}
 
 DEMO_CSS = """
@@ -309,14 +302,9 @@ def render_exam_results(results, total, correct, model_name):
             f'<div><small>Đáp án tham chiếu</small><b>{truth}</b></div></div>'
             f'<details><summary>Xem lời giải</summary><pre>{solution}</pre></details></article>'
         )
-    demo_note = (
-        '<p><strong>Chế độ minh họa M0:</strong> lời giải giới hạn 1024 token/câu; '
-        'điểm này không phải kết quả đánh giá chuẩn.</p>'
-        if model_name == "M0" else ""
-    )
     return (f'<div class="exam-summary"><strong>{total:.2f}/10 điểm</strong>'
             f'<p>Mô hình: {html.escape(model_name)}. Đúng hoàn toàn {correct}/22 câu. '
-            'Câu đúng/sai được tính điểm từng mệnh đề.</p>' + demo_note + '</div>'
+            'Câu đúng/sai được tính điểm từng mệnh đề.</p></div>'
             '<div class="exam-list">' + "".join(cards) + '</div>')
 
 
@@ -479,8 +467,7 @@ def solve_exam(exam, rows, model_name, model_source, progress=gr.Progress()):
     prompts = [tokenizer.apply_chat_template(model_messages(row), tokenize=False, add_generation_prompt=True)
                for row in selected]
     progress(0, desc="Đang giải 22 câu bằng vLLM")
-    max_tokens = M0_DEMO_MAX_TOKENS if model_name == "M0" else STANDARD_MAX_TOKENS
-    outputs = model.generate(prompts, SamplingParams(temperature=0.0, top_p=1.0, max_tokens=max_tokens))
+    outputs = model.generate(prompts, SamplingParams(temperature=0.0, top_p=1.0, max_tokens=4096))
     results = []
     for row, generated in zip(selected, outputs):
         results.append({"id": row.get("id"), "source_exam": exam, "type": row["type"],
@@ -489,8 +476,7 @@ def solve_exam(exam, rows, model_name, model_source, progress=gr.Progress()):
     total = round(sum(item["points"] for item in results), 2)
     correct = sum(item["correct"] for item in results)
     report_bytes = json.dumps({"source_exam": exam, "model_name": model_name,
-                               "model_source": model_key, "generation_max_tokens": max_tokens,
-                               "score": total, "max_score": 10,
+                               "model_source": model_key, "score": total, "max_score": 10,
                                "correct_questions": correct, "results": results},
                               ensure_ascii=False, indent=2).encode("utf-8")
     download_data = {"base64": base64.b64encode(report_bytes).decode("ascii"),
@@ -536,8 +522,6 @@ def launch_demo(model_name="M1", model_source="", share=False):
             with gr.Column(scale=6, elem_id="result-panel"):
                 gr.HTML('<div class="section-title"><strong>03 · Mô hình & kết quả</strong><span>INFERENCE</span></div>')
                 gr.Markdown(f"**Cấu hình đang kiểm tra: {model_name}**")
-                if model_name == "M0":
-                    gr.Markdown(M0_DEMO_NOTE, elem_id="reference-note")
                 model_dir = gr.Textbox(label="Nguồn mô hình (ID M0 hoặc thư mục merged_model)",
                                        value=model_source, interactive=False)
                 selected_model = gr.State(model_name)
