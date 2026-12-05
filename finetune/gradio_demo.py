@@ -27,6 +27,7 @@ TYPE_LABELS = {
     "true_false": "Đúng/Sai",
     "short_answer": "Trả lời ngắn",
 }
+BASE_MODEL_ID = "Qwen/Qwen2.5-3B-Instruct"
 _model_cache = {}
 
 DEMO_CSS = """
@@ -285,7 +286,7 @@ def display_answer(value):
     return str(value)
 
 
-def render_exam_results(results, total, correct):
+def render_exam_results(results, total, correct, model_name):
     cards = []
     for number, item in enumerate(results, 1):
         badge = "Đúng" if item["correct"] else "Sai/chưa đọc được"
@@ -302,7 +303,8 @@ def render_exam_results(results, total, correct):
             f'<details><summary>Xem lời giải</summary><pre>{solution}</pre></details></article>'
         )
     return (f'<div class="exam-summary"><strong>{total:.2f}/10 điểm</strong>'
-            f'<p>Đúng hoàn toàn {correct}/22 câu. Câu đúng/sai được tính điểm từng mệnh đề.</p></div>'
+            f'<p>Mô hình: {html.escape(model_name)}. Đúng hoàn toàn {correct}/22 câu. '
+            'Câu đúng/sai được tính điểm từng mệnh đề.</p></div>'
             '<div class="exam-list">' + "".join(cards) + '</div>')
 
 
@@ -403,7 +405,18 @@ def select_exam(exam, rows):
     return gr.update(choices=selected, value=selected[0][1] if selected else None)
 
 
-def solve_exam(exam, rows, merged_model_path, progress=gr.Progress()):
+def resolve_model_source(model_name, model_source):
+    if model_name == "M0":
+        return BASE_MODEL_ID
+    if model_name not in ("M1", "M1-Aug"):
+        raise gr.Error(f"Cấu hình mô hình không hợp lệ: {model_name}")
+    model_path = Path(str(model_source).strip()).expanduser()
+    if not str(model_source).strip() or not model_path.is_dir():
+        raise gr.Error(f"Không tìm thấy thư mục merged_model của {model_name}: {model_path}.")
+    return str(model_path.resolve())
+
+
+def solve_exam(exam, rows, model_name, model_source, progress=gr.Progress()):
     selected = [row for row in rows if row.get("source_exam") == exam]
     if not selected:
         raise gr.Error("Hãy nạp dữ liệu và chọn một đề.")
@@ -413,9 +426,7 @@ def solve_exam(exam, rows, merged_model_path, progress=gr.Progress()):
     for row in selected:
         if parse_answer(reference_answer(row), row["type"]) is None:
             raise gr.Error(f"Câu {row.get('id', '?')} thiếu đáp án tham chiếu hợp lệ. Hãy rà soát tệp dữ liệu.")
-    model_path = Path(str(merged_model_path).strip()).expanduser()
-    if not model_path.is_dir():
-        raise gr.Error(f"Không tìm thấy thư mục mô hình: {model_path}. Hãy kiểm tra đường dẫn trên Drive.")
+    model_key = resolve_model_source(model_name, model_source)
     import torch
     from transformers import AutoTokenizer
     from vllm import LLM, SamplingParams
@@ -424,7 +435,6 @@ def solve_exam(exam, rows, merged_model_path, progress=gr.Progress()):
         raise gr.Error("Colab chưa bật GPU. Hãy chọn Runtime > Change runtime type > GPU.")
     capability = torch.cuda.get_device_capability()
     inference_dtype = "bfloat16" if capability[0] >= 8 else "float16"
-    model_key = str(model_path.resolve())
     if model_key not in _model_cache:
         _model_cache.clear()
         free_bytes, total_bytes = torch.cuda.mem_get_info()
@@ -432,11 +442,11 @@ def solve_exam(exam, rows, merged_model_path, progress=gr.Progress()):
         if free_gb < 8:
             raise gr.Error(
                 f"GPU chỉ còn {free_gb:.1f} GB VRAM trống. "
-                "Hãy giải phóng bộ nhớ GPU trước khi nạp mô hình M1."
+                f"Hãy giải phóng bộ nhớ GPU trước khi nạp mô hình {model_name}."
             )
         gpu_fraction = min(0.8, free_bytes / total_bytes - 0.05)
         print(
-            f"Loading M1 on {torch.cuda.get_device_name()}: dtype={inference_dtype}, "
+            f"Loading {model_name} ({model_key}) on {torch.cuda.get_device_name()}: dtype={inference_dtype}, "
             f"free_vram={free_gb:.1f} GB, gpu_memory_utilization={gpu_fraction:.2f}",
             flush=True,
         )
@@ -449,7 +459,7 @@ def solve_exam(exam, rows, merged_model_path, progress=gr.Progress()):
             )
         except Exception as exc:
             raise gr.Error(
-                f"Không khởi tạo được M1 trên {torch.cuda.get_device_name()} "
+                f"Không khởi tạo được {model_name} trên {torch.cuda.get_device_name()} "
                 f"(compute {capability[0]}.{capability[1]}, {inference_dtype}, "
                 f"VRAM trống {free_gb:.1f} GB): {exc}"
             ) from exc
@@ -467,22 +477,24 @@ def solve_exam(exam, rows, merged_model_path, progress=gr.Progress()):
     progress(1, desc="Đã chấm xong toàn đề")
     total = round(sum(item["points"] for item in results), 2)
     correct = sum(item["correct"] for item in results)
-    report_bytes = json.dumps({"source_exam": exam, "score": total, "max_score": 10,
+    report_bytes = json.dumps({"source_exam": exam, "model_name": model_name,
+                               "model_source": model_key, "score": total, "max_score": 10,
                                "correct_questions": correct, "results": results},
                               ensure_ascii=False, indent=2).encode("utf-8")
     download_data = {"base64": base64.b64encode(report_bytes).decode("ascii"),
                      "filename": "exam_results.json"}
-    return render_exam_results(results, total, correct), download_data
+    return render_exam_results(results, total, correct, model_name), download_data
 
 
-def launch_demo(merged_model_path="", share=False):
+def launch_demo(model_name="M1", model_source="", share=False):
     # Tự nhận đường dẫn mới nếu notebook trên Colab vẫn đang giữ tên thư mục M1_Clean cũ.
-    old_model_path = Path(str(merged_model_path).strip())
-    if merged_model_path and not old_model_path.is_dir():
+    old_model_path = Path(str(model_source).strip())
+    if model_name == "M1" and model_source and not old_model_path.is_dir():
         corrected_path = Path(str(old_model_path).replace(
             "M1_Clean_Qwen25_3B_LoRA_BF16", "M1_Qwen25_3B_LoRA_BF16"))
         if corrected_path != old_model_path and corrected_path.is_dir():
-            merged_model_path = str(corrected_path)
+            model_source = str(corrected_path)
+    model_source = resolve_model_source(model_name, model_source)
     with gr.Blocks(title="Thử nghiệm giải Toán THPT") as demo:
         gr.HTML("""<header id="app-header">
           <p class="eyebrow">Math reasoning lab · THPT Việt Nam</p>
@@ -511,7 +523,10 @@ def launch_demo(merged_model_path="", share=False):
                 question = gr.Textbox(label="Nội dung đề bài", lines=12, interactive=False, elem_id="question-view")
             with gr.Column(scale=6, elem_id="result-panel"):
                 gr.HTML('<div class="section-title"><strong>03 · Mô hình & kết quả</strong><span>INFERENCE</span></div>')
-                model_dir = gr.Textbox(label="Mô hình M1 đã gộp", value=merged_model_path)
+                gr.Markdown(f"**Cấu hình đang kiểm tra: {model_name}**")
+                model_dir = gr.Textbox(label="Nguồn mô hình (ID M0 hoặc thư mục merged_model)",
+                                       value=model_source, interactive=False)
+                selected_model = gr.State(model_name)
                 solve_button = gr.Button("Giải và chấm toàn bộ đề", variant="primary", elem_id="solve-btn")
                 results_view = gr.HTML('<div class="exam-summary"><p>Chưa chấm đề.</p></div>',
                                        apply_default_css=False)
@@ -545,6 +560,6 @@ def launch_demo(merged_model_path="", share=False):
         import_button.click(import_json, [json_file], [rows, exam, status, eval_file]).then(select_exam, [exam, rows], [selection])
         exam.change(select_exam, [exam, rows], [selection])
         selection.change(show_question, [selection, rows], [question, meta])
-        solve_button.click(solve_exam, [exam, rows, model_dir], [results_view, download_view])
+        solve_button.click(solve_exam, [exam, rows, selected_model, model_dir], [results_view, download_view])
     demo.queue().launch(share=share, show_error=True, debug=True, theme=gr.themes.Soft(), css=DEMO_CSS)
     return demo
