@@ -466,14 +466,12 @@ def solve_exam(exam, rows, model_name, model_source, progress=gr.Progress()):
     tokenizer, model = _model_cache[model_key]
     prompts = [tokenizer.apply_chat_template(model_messages(row), tokenize=False, add_generation_prompt=True)
                for row in selected]
+    progress(0, desc="Đang giải 22 câu bằng vLLM")
+    outputs = model.generate(prompts, SamplingParams(temperature=0.0, top_p=1.0, max_tokens=4096))
     results = []
-    for start in range(0, len(prompts), 2):
-        progress(start / len(prompts), desc=f"Đang giải câu {start + 1}/{len(prompts)}")
-        batch = model.generate(prompts[start:start + 2],
-                               SamplingParams(temperature=0.0, top_p=1.0, max_tokens=4096))
-        for row, generated in zip(selected[start:start + 2], batch):
-            results.append({"id": row.get("id"), "source_exam": exam, "type": row["type"],
-                            **score_result(row, generated.outputs[0].text)})
+    for row, generated in zip(selected, outputs):
+        results.append({"id": row.get("id"), "source_exam": exam, "type": row["type"],
+                        **score_result(row, generated.outputs[0].text)})
     progress(1, desc="Đã chấm xong toàn đề")
     total = round(sum(item["points"] for item in results), 2)
     correct = sum(item["correct"] for item in results)

@@ -16,3 +16,5 @@ Thư mục này chứa 10 tệp mã của phần huấn luyện và đánh giá.
 | `gradio_pipeline_test.ipynb` | Khởi chạy giao diện Gradio trên Colab. |
 
 Đầu ra các lần chạy cũ đã được bỏ khỏi notebook khi đưa lên GitHub. Dữ liệu, checkpoint và trọng số mô hình cần được cung cấp riêng theo đường dẫn cấu hình trong notebook. Notebook demo hiện sử dụng bố cục Google Drive riêng của dự án, trong đó `gradio_demo.py` và thư mục `Extraction_pipeline` nằm cùng thư mục; cần giữ bố cục đó hoặc chỉnh đường dẫn trước khi chạy. Trong notebook demo, chọn **M0**, **M1** hoặc **M1-Aug**: M0 tải mô hình gốc `Qwen/Qwen2.5-3B-Instruct` theo ID, còn M1 và M1-Aug đọc thư mục `merged_model` tương ứng trên Drive.
+
+Để nạp JSON/JSONL đã có, giữ `ENABLE_PDF_EXTRACTION = False`: notebook bỏ qua cài MinerU và khởi động Ollama/Qwen trích xuất. vLLM vẫn cần cho bước giải đề và chỉ được cài khi phiên Colab thiếu phiên bản yêu cầu. Bật `ENABLE_PDF_EXTRACTION` khi thực sự cần đưa PDF mới qua pipeline. Giao diện gửi cả 22 câu của một đề vào một lượt `llm.generate()` để vLLM tự phân lô.
