@@ -28,6 +28,8 @@ TYPE_LABELS = {
     "short_answer": "Trả lời ngắn",
 }
 BASE_MODEL_ID = "Qwen/Qwen2.5-3B-Instruct"
+STANDARD_MAX_TOKENS = 4096
+M0_DEMO_MAX_TOKENS = 1024
 _model_cache = {}
 
 DEMO_CSS = """
@@ -44,7 +46,10 @@ body {background: #f5f7f8 !important;}
 #workspace {gap: 18px; align-items: stretch;}
 #source-panel, #result-panel {background: #fff; color: #172a38 !important;
   --body-text-color: #172a38; --body-text-color-subdued: #627a86;
-  --block-label-text-color: #173648; --input-text-color: #172a38;
+  --background-fill-primary: #fff; --background-fill-secondary: #f5f8fa;
+  --block-background-fill: #fff; --block-label-background-fill: #e9f0f6;
+  --block-label-text-color: #173648; --input-background-fill: #fff;
+  --input-background-fill-focus: #fff; --input-text-color: #172a38;
   border: 1px solid #dee7e9;
   border-radius: 16px; padding: 18px 20px 20px; box-shadow: 0 7px 25px #1c445208;}
 #source-panel {min-width: 0;} #result-panel {min-width: 0;}
@@ -416,7 +421,59 @@ def resolve_model_source(model_name, model_source):
     return str(model_path.resolve())
 
 
-def solve_exam(exam, rows, model_name, model_source, progress=gr.Progress()):
+def load_model(model_name, model_source, gpu_fraction=None):
+    """Keep the tokenizer and vLLM engine available for later Gradio requests."""
+    model_key = resolve_model_source(model_name, model_source)
+    if model_key in _model_cache:
+        return model_key
+    if _model_cache:
+        raise gr.Error("Phiên này đã nạp một mô hình khác. Hãy khởi động lại Runtime trước khi đổi M0/M1-Aug.")
+    import torch
+    from transformers import AutoTokenizer
+    from vllm import LLM
+
+    if not torch.cuda.is_available():
+        raise gr.Error("Colab chưa bật GPU. Hãy chọn Runtime > Change runtime type > GPU.")
+    capability = torch.cuda.get_device_capability()
+    inference_dtype = "bfloat16" if capability[0] >= 8 else "float16"
+    free_bytes, total_bytes = torch.cuda.mem_get_info()
+    free_gb = free_bytes / 1024**3
+    fraction = gpu_fraction if gpu_fraction is not None else min(0.8, free_bytes / total_bytes - 0.05)
+    if free_bytes < fraction * total_bytes + 512 * 1024**2:
+        raise gr.Error(
+            f"GPU chỉ còn {free_gb:.1f} GB VRAM trống; không đủ để nạp {model_name} "
+            f"với gpu_memory_utilization={fraction:.2f}."
+        )
+    print(
+        f"Loading {model_name} ({model_key}) on {torch.cuda.get_device_name()}: dtype={inference_dtype}, "
+        f"free_vram={free_gb:.1f} GB, gpu_memory_utilization={fraction:.2f}",
+        flush=True,
+    )
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(model_key, trust_remote_code=True)
+        model = LLM(model=model_key, trust_remote_code=True, dtype=inference_dtype,
+                    max_model_len=5120, gpu_memory_utilization=fraction,
+                    enforce_eager=True, disable_log_stats=True)
+        _model_cache[model_key] = (tokenizer, model)
+    except Exception as exc:
+        raise gr.Error(
+            f"Không khởi tạo được {model_name} trên {torch.cuda.get_device_name()} "
+            f"(compute {capability[0]}.{capability[1]}, {inference_dtype}, "
+            f"VRAM trống {free_gb:.1f} GB): {exc}"
+        ) from exc
+    return model_key
+
+
+def preload_model(model_name, model_source):
+    """Load only the selected model before launching Gradio."""
+    if len(_model_cache) > 1:
+        raise gr.Error("Phiên hiện tại còn giữ nhiều mô hình. Hãy khởi động lại Runtime để chỉ nạp một mô hình.")
+    model_key = load_model(model_name, model_source)
+    print(f"Đã nạp sẵn {model_name} lên GPU; giao diện chỉ còn chờ suy luận khi chấm đề.", flush=True)
+    return model_key
+
+
+def solve_exam(exam, rows, model_name, model_source):
     selected = [row for row in rows if row.get("source_exam") == exam]
     if not selected:
         raise gr.Error("Hãy nạp dữ liệu và chọn một đề.")
@@ -426,57 +483,23 @@ def solve_exam(exam, rows, model_name, model_source, progress=gr.Progress()):
     for row in selected:
         if parse_answer(reference_answer(row), row["type"]) is None:
             raise gr.Error(f"Câu {row.get('id', '?')} thiếu đáp án tham chiếu hợp lệ. Hãy rà soát tệp dữ liệu.")
-    model_key = resolve_model_source(model_name, model_source)
-    import torch
-    from transformers import AutoTokenizer
-    from vllm import LLM, SamplingParams
+    from vllm import SamplingParams
 
-    if not torch.cuda.is_available():
-        raise gr.Error("Colab chưa bật GPU. Hãy chọn Runtime > Change runtime type > GPU.")
-    capability = torch.cuda.get_device_capability()
-    inference_dtype = "bfloat16" if capability[0] >= 8 else "float16"
-    if model_key not in _model_cache:
-        _model_cache.clear()
-        free_bytes, total_bytes = torch.cuda.mem_get_info()
-        free_gb = free_bytes / 1024**3
-        if free_gb < 8:
-            raise gr.Error(
-                f"GPU chỉ còn {free_gb:.1f} GB VRAM trống. "
-                f"Hãy giải phóng bộ nhớ GPU trước khi nạp mô hình {model_name}."
-            )
-        gpu_fraction = min(0.8, free_bytes / total_bytes - 0.05)
-        print(
-            f"Loading {model_name} ({model_key}) on {torch.cuda.get_device_name()}: dtype={inference_dtype}, "
-            f"free_vram={free_gb:.1f} GB, gpu_memory_utilization={gpu_fraction:.2f}",
-            flush=True,
-        )
-        try:
-            _model_cache[model_key] = (
-                AutoTokenizer.from_pretrained(model_key, trust_remote_code=True),
-                LLM(model=model_key, trust_remote_code=True, dtype=inference_dtype,
-                    max_model_len=5120, gpu_memory_utilization=gpu_fraction,
-                    enforce_eager=True, disable_log_stats=True),
-            )
-        except Exception as exc:
-            raise gr.Error(
-                f"Không khởi tạo được {model_name} trên {torch.cuda.get_device_name()} "
-                f"(compute {capability[0]}.{capability[1]}, {inference_dtype}, "
-                f"VRAM trống {free_gb:.1f} GB): {exc}"
-            ) from exc
+    model_key = load_model(model_name, model_source)
     tokenizer, model = _model_cache[model_key]
     prompts = [tokenizer.apply_chat_template(model_messages(row), tokenize=False, add_generation_prompt=True)
                for row in selected]
-    progress(0, desc="Đang giải 22 câu bằng vLLM")
-    outputs = model.generate(prompts, SamplingParams(temperature=0.0, top_p=1.0, max_tokens=4096))
+    max_tokens = M0_DEMO_MAX_TOKENS if model_name == "M0" else STANDARD_MAX_TOKENS
+    outputs = model.generate(prompts, SamplingParams(temperature=0.0, top_p=1.0, max_tokens=max_tokens))
     results = []
     for row, generated in zip(selected, outputs):
         results.append({"id": row.get("id"), "source_exam": exam, "type": row["type"],
                         **score_result(row, generated.outputs[0].text)})
-    progress(1, desc="Đã chấm xong toàn đề")
     total = round(sum(item["points"] for item in results), 2)
     correct = sum(item["correct"] for item in results)
     report_bytes = json.dumps({"source_exam": exam, "model_name": model_name,
-                               "model_source": model_key, "score": total, "max_score": 10,
+                               "model_source": model_key, "generation_max_tokens": max_tokens,
+                               "score": total, "max_score": 10,
                                "correct_questions": correct, "results": results},
                               ensure_ascii=False, indent=2).encode("utf-8")
     download_data = {"base64": base64.b64encode(report_bytes).decode("ascii"),
@@ -484,10 +507,12 @@ def solve_exam(exam, rows, model_name, model_source, progress=gr.Progress()):
     return render_exam_results(results, total, correct, model_name), download_data
 
 
-def launch_demo(model_name="M1", model_source="", share=False):
+def launch_demo(model_name="M1-Aug", model_source="", share=False):
+    if model_name == "M1":
+        model_name = "M1-Aug"
     # Tự nhận đường dẫn mới nếu notebook trên Colab vẫn đang giữ tên thư mục M1_Clean cũ.
     old_model_path = Path(str(model_source).strip())
-    if model_name == "M1" and model_source and not old_model_path.is_dir():
+    if model_name == "M1-Aug" and model_source and not old_model_path.is_dir():
         corrected_path = Path(str(old_model_path).replace(
             "M1_Clean_Qwen25_3B_LoRA_BF16", "M1_Qwen25_3B_LoRA_BF16"))
         if corrected_path != old_model_path and corrected_path.is_dir():
@@ -558,6 +583,16 @@ def launch_demo(model_name="M1", model_source="", share=False):
         import_button.click(import_json, [json_file], [rows, exam, status, eval_file]).then(select_exam, [exam, rows], [selection])
         exam.change(select_exam, [exam, rows], [selection])
         selection.change(show_question, [selection, rows], [question, meta])
-        solve_button.click(solve_exam, [exam, rows, selected_model, model_dir], [results_view, download_view])
-    demo.queue().launch(share=share, show_error=True, debug=True, theme=gr.themes.Soft(), css=DEMO_CSS)
+        def solve_with_status(exam_name, exam_rows, name, source):
+            yield (
+                f'<div class="exam-summary"><strong>Đang giải và chấm đề...</strong>'
+                f'<p>Mô hình {html.escape(name)} đang xử lý, vui lòng chờ.</p></div>',
+                {},
+            )
+            result_html, download_data = solve_exam(exam_name, exam_rows, name, source)
+            yield result_html, download_data
+
+        solve_button.click(solve_with_status, [exam, rows, selected_model, model_dir],
+                           [results_view, download_view], show_progress="hidden")
+    demo.queue().launch(share=share, show_error=True, debug=False, theme=gr.themes.Soft(), css=DEMO_CSS)
     return demo
